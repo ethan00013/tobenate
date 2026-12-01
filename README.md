@@ -85,6 +85,8 @@ run.bat --host 127.0.0.1 --port 25566      :: or a single bot from the console
 run.bat --name steve2 --debug              :: a second bot with verbose logging
 ```
 
+Fleet list, intel, memory and logs are kept in `bot/state/`, and tests run with `dotnet test bot/tests/tobenate.tests.csproj`.
+
 Then give it work from in-game chat or the console:
 
 | Command | What happens |

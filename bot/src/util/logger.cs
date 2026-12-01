@@ -1,10 +1,18 @@
+using System.Collections.Concurrent;
+
 namespace Tobenate.Util;
 
-/// <summary>tiny console logger with timestamps and levels. everything is also appended to out/bot-yyyyMMdd.log.</summary>
+/// <summary>
+/// tiny console logger with timestamps and levels. everything is also appended to state/logs/bot-yyyyMMdd.log. the dashboard's
+/// copy (<see cref="Recent"/>) is kept at once; the console and the file are written by one background thread, so a bot's
+/// tick thread never waits on the (slow) console for another bot's line.
+/// </summary>
 public static class Log
 {
     private static readonly object Gate = new();
-    private const string LogDir = "out";   // relative to the working directory, like before
+    private static readonly BlockingCollection<(string Line, string Level, ConsoleColor Color)> Pending = new(new ConcurrentQueue<(string, string, ConsoleColor)>());
+    private static readonly Thread Writer = StartWriter();
+    private static string LogDir => StatePaths.Logs;   // (was out/ in the working directory)
     private static StreamWriter? _file;
     private static string _fileDay = "";
     public static bool DebugEnabled { get; set; }
@@ -34,6 +42,7 @@ public static class Log
     public static void ErrorThrottled(string key, string msg, int everyMs = 5000)
     {
         long now = Environment.TickCount64;
+        key = (Tag.Value ?? "") + "|" + key;   // per bot: one bot's error must not hide the same error of another
         lock (Throttle)
         {
             if (Throttle.TryGetValue(key, out var t) && now - t.Last < everyMs)
@@ -62,15 +71,36 @@ public static class Log
 
     private static void Write(string level, string msg, ConsoleColor color)
     {
+        string bot = Tag.Value ?? "";
+        string time = DateTime.Now.ToString("HH:mm:ss");
+        string line = bot.Length > 0 ? $"[{time}] [{level}] <{bot}> {msg}" : $"[{time}] [{level}] {msg}";
         lock (Gate)
+        {
+            // (under the lock: sequence numbers in queue order, which the pages rely on)
+            Recent.Enqueue((++_seq, time, level, bot, msg));
+            while (Recent.Count > 4000) Recent.TryDequeue(out _);
+        }
+        try { Pending.Add((line, level, color)); }
+        catch (InvalidOperationException) { WriteOut(line, level, color); }   // after Flush: write it here
+    }
+
+    private static Thread StartWriter()
+    {
+        var t = new Thread(() =>
+        {
+            foreach (var (line, level, color) in Pending.GetConsumingEnumerable()) WriteOut(line, level, color);
+        }) { IsBackground = true, Name = "log-writer" };
+        t.Start();
+        return t;
+    }
+
+    private static void WriteOut(string line, string level, ConsoleColor color)
+    {
+        lock (Pending)
         {
             var prev = Console.ForegroundColor;
             Console.ForegroundColor = color;
-            string bot = Tag.Value ?? "";
-            string line = bot.Length > 0 ? $"[{DateTime.Now:HH:mm:ss}] [{level}] <{bot}> {msg}" : $"[{DateTime.Now:HH:mm:ss}] [{level}] {msg}";
             Console.WriteLine(line);
-            Recent.Enqueue((++_seq, DateTime.Now.ToString("HH:mm:ss"), level, bot, msg));
-            while (Recent.Count > 4000) Recent.TryDequeue(out _);
             Console.ForegroundColor = prev;
             if (level == "DEBUG") return;
             try
@@ -86,7 +116,19 @@ public static class Log
                 }
                 _file.WriteLine(line);
             }
-            catch { _file = null; /* a log file must never take the bot down */ }
+            catch
+            {
+                // a log file must never take the bot down
+                try { _file?.Dispose(); } catch { }
+                _file = null;
+            }
         }
+    }
+
+    /// <summary>writes out what is still queued (call before the process exits); later lines are written at once.</summary>
+    public static void Flush(int timeoutMs = 2000)
+    {
+        Pending.CompleteAdding();
+        Writer.Join(timeoutMs);
     }
 }

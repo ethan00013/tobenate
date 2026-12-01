@@ -88,6 +88,20 @@ ai:        enabled, autoGoal ("end" / "nether" = start the run on join), owners 
 look:      maxDegreesPerTick, smoothing, mouseSensitivity
 ```
 
+## where state is kept
+
+the fleet list, intel, home, server settings, the bots' memory (`memory/<server>_<port>_<name>.json`, the map, markers,
+timelines) and the daily logs live in **`bot/state/`** (gitignored), not in the build output, so `dotnet clean` or a
+deleted `bin/` no longer wipes the fleet. override it with `--state <dir>` or the `TOBENATE_STATE` environment variable.
+the first run of this build copies what an older build kept in `bin/Release/net10.0` (the old copy is left in place).
+the scenario harness gives every test server its own state folder.
+
+## tests
+
+```
+dotnet test tests/tobenate.tests.csproj     # xunit: fight odds and the fleet coordinator's pure logic
+```
+
 ## layout
 
 ```
@@ -145,7 +159,7 @@ more: [docs/architecture.md](docs/architecture.md)
 ```
 cd work/testserver
 tail -f /dev/null | java -Xmx3G -jar server.jar nogui     # keep stdin open, or the server stops right after "Done"
-python tools/dev/rcon.py "op tobenate"                     # rcon 25576 / <redacted>
+RCON_PROPERTIES=work/testserver/server.properties python tools/dev/rcon.py "op tobenate"   # password from server.properties
 run.bat --port 25566
 ```
 
