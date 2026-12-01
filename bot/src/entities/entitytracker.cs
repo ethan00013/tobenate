@@ -8,8 +8,8 @@ public sealed class EntityTracker
     private readonly Dictionary<int, TrackedEntity> _entities = new();
     private readonly PlayerList _playerList;
 
-    /// <summary>registry id of minecraft:player in the entity type registry (checked against the live server).</summary>
-    public const int PlayerTypeId = 159;
+    /// <summary>registry id of minecraft:player in the entity type registry (from the game data; 159 in 26.3).</summary>
+    private static readonly int PlayerTypeId = Data.GameData.EntityType("player")?.Id ?? 159;
 
     public int SelfId { get; set; } = -1;
 

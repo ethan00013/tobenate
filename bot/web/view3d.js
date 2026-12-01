@@ -422,7 +422,7 @@ export class WorldView {
           if (!id) continue;
           const [name, props, flags] = pal[id];
           if (flags & 2) { faces += this.fluid(buckets[2], x, y, z, ox, oy, oz, name, props, flags, cellAt, opaque, lightAt, tileUv, tints); continue; }
-          if (name.endsWith("chest") && name !== "ender_chest" || name === "ender_chest") { chests.push({ x: ox + x, y: oy + y, z: oz + z, props, name, l: lightAt(x, y, z) }); continue; }
+          if (name.endsWith("chest")) { chests.push({ x: ox + x, y: oy + y, z: oz + z, props, name, l: lightAt(x, y, z) }); continue; }
           const tintList = data.states[name]?.tints || [];
           for (const m of modelsFor(name, props)) {
             const model = data.models[(m.model || "").replace("minecraft:", "")];
@@ -582,6 +582,7 @@ export class WorldView {
     const g = new THREE.Group();
     g.add(box);
     g.userData.mat = box.material;
+    g.userData.geo = box.geometry;   // (its own: freed with it; the model geometries are shared and kept)
     return g;
   }
 
@@ -623,6 +624,10 @@ export class WorldView {
     for (const [id, ent] of this.entities) {
       if (seen.has(id)) continue;
       this.entityGroup.remove(ent.obj);
+      // its material (and a box's geometry) are its own: free them, or a long session fills the GPU with dead mobs.
+      // textures are shared (cached by path), so they stay
+      ent.obj.userData.mat?.dispose();
+      ent.obj.userData.geo?.dispose();
       this.entities.delete(id);
     }
     // the bot itself, for orbit mode
@@ -634,7 +639,11 @@ export class WorldView {
   }
 
   syncChests() {
-    if (this.chestGroup) this.scene.remove(this.chestGroup);
+    if (this.chestGroup) {
+      this.scene.remove(this.chestGroup);
+      // one material per chest (its light), the geometry and texture shared: free the materials
+      this.chestGroup.traverse((o) => { if (o.isMesh) o.material.dispose(); });
+    }
     this.chestGroup = new THREE.Group();
     const geo = this.entityGeometry("chest:main");
     if (!geo) return;

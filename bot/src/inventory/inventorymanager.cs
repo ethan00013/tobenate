@@ -47,8 +47,17 @@ public sealed class InventoryManager
     {
         Inv.Clear();
         Open = null;
-        _script = null;
+        DropScript();
         _sentSelected = -1;
+    }
+
+    /// <summary>ends the running script without running the rest of it (its finally blocks run: Dispose).</summary>
+    private void DropScript()
+    {
+        var s = _script;
+        _script = null;
+        try { s?.Dispose(); }
+        catch (Exception e) { Log.Debug($"inventory script {_scriptName} did not end cleanly: {e.Message}"); }
     }
 
     // ------------------------------------------------------------------ packets (tick thread)
@@ -185,7 +194,7 @@ public sealed class InventoryManager
     public void Cancel()
     {
         bool interrupted = _script != null;
-        _script = null;
+        DropScript();
         _scriptName = "";
         if (interrupted) CloseContainer();
     }
@@ -218,14 +227,17 @@ public sealed class InventoryManager
         {
             if (!_script.MoveNext())
             {
-                _script = null;
+                DropScript();
                 return;
             }
         }
         catch (Exception e)
         {
+            // like Cancel: close the screen, so the server puts back what sits in the grid or on the cursor and the next
+            // script starts from a tidy inventory
             Fail("script error: " + e.Message);
-            _script = null;
+            DropScript();
+            CloseContainer();
             return;
         }
 

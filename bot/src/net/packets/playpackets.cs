@@ -77,10 +77,6 @@ public static class PlayPackets
 
     // ------------------------------------------------------------------ interaction
 
-    /// <summary>BlockPos.asLong: x 26 bits | z 26 bits | y 12 bits.</summary>
-    public static long PackPos(int x, int y, int z) =>
-        ((long)(x & 0x3FFFFFF) << 38) | ((long)(z & 0x3FFFFFF) << 12) | (long)(y & 0xFFF);
-
     /// <summary>ServerboundSetCarriedItemPacket(short slot): select hotbar slot 0-8.</summary>
     public static byte[] SetCarriedItem(int slot) => new PacketWriter(ServerboundPlay.SetCarriedItem).WriteShort((short)slot).ToArray();
 
@@ -105,14 +101,14 @@ public static class PlayPackets
     /// <summary>ServerboundPlayerActionPacket(action enum varint, BlockPos, direction ubyte, sequence varint).</summary>
     public static byte[] PlayerAction(int action, int x, int y, int z, int face, int sequence) =>
         new PacketWriter(ServerboundPlay.PlayerAction)
-            .WriteVarInt(action).WriteLong(PackPos(x, y, z)).WriteByte((byte)face).WriteVarInt(sequence).ToArray();
+            .WriteVarInt(action).WriteLong(World.BlockPos.Pack(x, y, z)).WriteByte((byte)face).WriteVarInt(sequence).ToArray();
 
     /// <summary>
     /// ServerboundUseItemOnPacket(hand, BlockHitResult(pos, face, cursor xyz relative to pos, inside, worldBorder), sequence).
     /// </summary>
     public static byte[] UseItemOn(int hand, int x, int y, int z, int face, float cx, float cy, float cz, bool inside, int sequence) =>
         new PacketWriter(ServerboundPlay.UseItemOn)
-            .WriteVarInt(hand).WriteLong(PackPos(x, y, z)).WriteVarInt(face)
+            .WriteVarInt(hand).WriteLong(World.BlockPos.Pack(x, y, z)).WriteVarInt(face)
             .WriteFloat(cx).WriteFloat(cy).WriteFloat(cz).WriteBool(inside).WriteBool(false)
             .WriteVarInt(sequence).ToArray();
 

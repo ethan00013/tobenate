@@ -30,6 +30,8 @@ public static class MapApi
         {
             string server = q["server"] is { Length: > 0 } s ? s : m.Server.Host + ":" + m.Server.Port;
             string dim = q["dim"] is { Length: > 0 } d ? (d.StartsWith("minecraft:") ? d[10..] : d) : "overworld";
+            // a GET only reads: a server nobody knows (any page can send us a GET) makes no map, folder or fleet state
+            if (method == "GET" && path != "/api/map/index" && !KnownServer(m, server)) return Text(404, "no such server");
             switch (path)
             {
                 case "/api/map/index" when method == "GET":
@@ -52,7 +54,7 @@ public static class MapApi
                 case "/api/map/region" when method == "GET":
                 {
                     if (!int.TryParse(q["rx"], out int rx) || !int.TryParse(q["rz"], out int rz)) return Text(400, "rx and rz");
-                    var png = Atlas.World(server, dim).RegionPng(rx, rz);
+                    var png = Atlas.Find(server, dim)?.RegionPng(rx, rz);
                     return png == null ? Text(404, "nothing mapped there") : (200, "image/png", png);
                 }
 
@@ -91,6 +93,12 @@ public static class MapApi
     private static (int, string, byte[]) Text(int code, string s) => (code, "text/plain", Encoding.UTF8.GetBytes(s));
 
     private static int R(double v) => (int)Math.Floor(v);
+
+    /// <summary>a server the fleet points at or has a map of.</summary>
+    private static bool KnownServer(BotManager m, string server) =>
+        server.Equals(m.Server.Host + ":" + m.Server.Port, StringComparison.OrdinalIgnoreCase)
+        || m.All.Any(b => (b.Config.Host + ":" + b.Config.Port).Equals(server, StringComparison.OrdinalIgnoreCase))
+        || Atlas.All().Any(w => w.Server.Equals(server, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>everything the fleet knows that has a place on this map.</summary>
     private static object Known(BotManager m, string server, string dim)

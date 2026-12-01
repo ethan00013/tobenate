@@ -19,9 +19,6 @@ public sealed class ItemStack
     public int MaxDamageOverride { get; init; }
     public IReadOnlyDictionary<string, int> Enchantments { get; init; } = NoEnchantments;
     public string? CustomName { get; init; }
-    /// <summary>true when the component patch could not be fully decoded (rare modded/exotic components).</summary>
-    public bool Partial { get; init; }
-
 
     public ItemStack(int itemId, int count)
     {
@@ -52,7 +49,7 @@ public sealed class ItemStack
 
     public ItemStack WithCount(int count) => count <= 0 ? Empty : new ItemStack(ItemId, count)
     {
-        Damage = Damage, MaxDamageOverride = MaxDamageOverride, Enchantments = Enchantments, CustomName = CustomName, Partial = Partial
+        Damage = Damage, MaxDamageOverride = MaxDamageOverride, Enchantments = Enchantments, CustomName = CustomName
     };
 
     public override string ToString()

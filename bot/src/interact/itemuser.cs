@@ -22,7 +22,6 @@ public sealed class ItemUser
 
     /// <summary>ticks left of an item use in progress (eating).</summary>
     public bool IsUsing => _useTicks > 0;
-    public int UseTicksLeft => _useTicks;
 
     public void Tick()
     {

@@ -17,15 +17,40 @@ public sealed class PlayerPhysics
     private const float SneakingSpeed = 0.3f;                  // Attributes.SNEAKING_SPEED
     private const float FlyingSpeed = 0.02f;                   // LivingEntity.getFlyingSpeed (no passenger)
     private const double FluidJumpThreshold = 0.4;             // eye height >= 0.4
+    private const double SpeedEffect = 0.20000000298023224;    // MobEffects.SPEED: (double)0.2F per level, ADD_MULTIPLIED_TOTAL
+    private const double SlownessEffect = -0.15000000596046448; // MobEffects.SLOWNESS: (double)-0.15F per level, ADD_MULTIPLIED_TOTAL
 
     private readonly Level _level;
     private readonly BlockRegistry _blocks = BlockRegistry.Instance;
     private readonly List<Aabb> _scratch = new(64);
+    // collision lists reused every tick (Collide runs a few times per tick, more in the navigator's jump simulations)
+    private readonly List<Aabb> _moveColliders = new(64), _stepColliders = new(64);
+    private readonly List<float> _stepHeights = new(16);
+    private static readonly int[] OrderYZX = { 1, 2, 0 }, OrderYXZ = { 1, 0, 2 };
 
     public PlayerBody Body { get; }
 
     /// <summary>food level from the server; sprinting needs more than 6.</summary>
     public int FoodLevel { get; set; } = 20;
+
+    /// <summary>amplifiers of the effects that change movement (-1 = none): speed, slowness, jump boost.</summary>
+    public int SpeedAmplifier { get; set; } = -1;
+    public int SlownessAmplifier { get; set; } = -1;
+    public int JumpBoostAmplifier { get; set; } = -1;
+
+    /// <summary>takes the movement effects from what the server says we have.</summary>
+    public void SetEffects(Core.PlayerStatus status)
+    {
+        SpeedAmplifier = status.EffectAmplifier("speed");
+        SlownessAmplifier = status.EffectAmplifier("slowness");
+        JumpBoostAmplifier = status.EffectAmplifier("jump_boost");
+    }
+
+    /// <summary>a physics for a copy of the body with the same food and effects (the navigator's jump simulations).</summary>
+    public PlayerPhysics For(PlayerBody body) => new(_level, body)
+    {
+        FoodLevel = FoodLevel, SpeedAmplifier = SpeedAmplifier, SlownessAmplifier = SlownessAmplifier, JumpBoostAmplifier = JumpBoostAmplifier
+    };
 
     public PlayerPhysics(Level level, PlayerBody body)
     {
@@ -138,7 +163,8 @@ public sealed class PlayerPhysics
     private void JumpFromGround()
     {
         var b = Body;
-        float jumpPower = JumpStrength * 1.0f * BlockJumpFactor();
+        // LivingEntity.getJumpPower: strength x block factor, plus the jump boost effect
+        float jumpPower = JumpStrength * 1.0f * BlockJumpFactor() + (JumpBoostAmplifier >= 0 ? 0.1f * (JumpBoostAmplifier + 1.0f) : 0f);
         if (jumpPower <= 1.0E-5f) return;
         var v = b.Velocity;
         b.Velocity = new Vec3(v.X, Math.Max(jumpPower, v.Y), v.Z);
@@ -170,8 +196,15 @@ public sealed class PlayerPhysics
         else TravelInAir(input);
     }
 
-    private float SpeedAttribute() =>
-        Body.Sprinting ? (float)(BaseMovementSpeed * (1.0 + SprintModifier)) : (float)BaseMovementSpeed;
+    /// <summary>the movement_speed attribute: base, times each ADD_MULTIPLIED_TOTAL modifier (sprint, speed, slowness), never below 0.</summary>
+    private float SpeedAttribute()
+    {
+        double v = BaseMovementSpeed;
+        if (Body.Sprinting) v *= 1.0 + SprintModifier;
+        if (SpeedAmplifier >= 0) v *= 1.0 + SpeedEffect * (SpeedAmplifier + 1);
+        if (SlownessAmplifier >= 0) v *= 1.0 + SlownessEffect * (SlownessAmplifier + 1);
+        return (float)Math.Max(0.0, v);
+    }
 
     private void TravelInAir(Vec3 input)
     {
@@ -502,7 +535,7 @@ public sealed class PlayerPhysics
     {
         var b = Body;
         var box = b.BoundingBox;
-        Vec3 step = movement.LengthSqr == 0.0 ? movement : CollideWithShapes(movement, box, Colliders(box.ExpandTowards(movement.X, movement.Y, movement.Z)));
+        Vec3 step = movement.LengthSqr == 0.0 ? movement : CollideWithShapes(movement, box, Colliders(box.ExpandTowards(movement.X, movement.Y, movement.Z), _moveColliders));
         bool xCol = movement.X != step.X, yCol = movement.Y != step.Y, zCol = movement.Z != step.Z;
         bool onGroundAfter = yCol && movement.Y < 0.0;
         float maxUp = PlayerBody.StepHeight;
@@ -511,9 +544,10 @@ public sealed class PlayerPhysics
             var grounded = onGroundAfter ? box.Move(0.0, step.Y, 0.0) : box;
             var stepArea = grounded.ExpandTowards(movement.X, maxUp, movement.Z);
             if (!onGroundAfter) stepArea = stepArea.ExpandTowards(0.0, -1.0E-5f, 0.0);
-            var colliders = Colliders(stepArea);
+            var colliders = Colliders(stepArea, _stepColliders);
             float skip = (float)step.Y;
-            foreach (float candidate in CandidateStepUpHeights(grounded, colliders, maxUp, skip))
+            CandidateStepUpHeights(grounded, colliders, maxUp, skip, _stepHeights);
+            foreach (float candidate in _stepHeights)
             {
                 var fromGround = CollideWithShapes(new Vec3(movement.X, candidate, movement.Z), grounded, colliders);
                 if (fromGround.HorizontalDistanceSqr > step.HorizontalDistanceSqr)
@@ -526,25 +560,28 @@ public sealed class PlayerPhysics
         return step;
     }
 
-    private static float[] CandidateStepUpHeights(Aabb box, List<Aabb> colliders, float maxStep, float skip)
+    /// <summary>the distinct step heights (collider bottoms and tops within reach), lowest first, into <paramref name="output"/>.</summary>
+    private static void CandidateStepUpHeights(Aabb box, List<Aabb> colliders, float maxStep, float skip, List<float> output)
     {
-        var set = new SortedSet<float>();
+        output.Clear();
         foreach (var c in colliders)
         {
-            foreach (double coord in new[] { c.MinY, c.MaxY })
-            {
-                float rel = (float)(coord - box.MinY);
-                if (rel < 0.0f || rel == skip) continue;
-                if (rel > maxStep) continue;
-                set.Add(rel);
-            }
+            AddStep(c.MinY);
+            AddStep(c.MaxY);
         }
-        return set.ToArray();
+        output.Sort();
+
+        void AddStep(double coord)
+        {
+            float rel = (float)(coord - box.MinY);
+            if (rel < 0.0f || rel == skip || rel > maxStep) return;
+            if (!output.Contains(rel)) output.Add(rel);
+        }
     }
 
-    private List<Aabb> Colliders(Aabb area)
+    private List<Aabb> Colliders(Aabb area, List<Aabb> list)
     {
-        var list = new List<Aabb>();
+        list.Clear();
         _level.GetBlockCollisions(area, list);
         return list;
     }
@@ -553,7 +590,7 @@ public sealed class PlayerPhysics
     {
         if (shapes.Count == 0) return movement;
         Vec3 resolved = Vec3.Zero;
-        int[] order = Math.Abs(movement.X) < Math.Abs(movement.Z) ? new[] { 1, 2, 0 } : new[] { 1, 0, 2 };
+        int[] order = Math.Abs(movement.X) < Math.Abs(movement.Z) ? OrderYZX : OrderYXZ;
         foreach (int axis in order)
         {
             double axisMove = movement.Get(axis);

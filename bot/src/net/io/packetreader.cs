@@ -98,6 +98,8 @@ public sealed class PacketReader
     public long[] ReadLongArray()
     {
         int n = ReadVarInt();
+        // a bad length must close the packet, not allocate gigabytes
+        if (n < 0 || (long)n * 8 > Remaining) throw new InvalidDataException($"long array of {n} with {Remaining} bytes left");
         var r = new long[n];
         for (int i = 0; i < n; i++) r[i] = ReadLong();
         return r;

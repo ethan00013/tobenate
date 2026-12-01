@@ -78,8 +78,13 @@ export function createServer({ toast, onStatus }) {
 
   // ---------------------------------------------------------------- status
 
+  // (one loop: a poll asked for while one runs, after a command say, runs once that one is done instead of starting a second loop)
+  let polling = false, again = false;
   async function poll() {
     clearTimeout(st.timer);
+    st.timer = 0;
+    if (polling) { again = true; return; }
+    polling = true;
     try {
       const d = await get("/api/server");
       st.status = d;
@@ -88,7 +93,10 @@ export function createServer({ toast, onStatus }) {
       if (st.active && d.rcon.up && Date.now() - st.queryAt > 10000) { st.queryAt = Date.now(); query(); }
     } catch {
       if (onStatus) onStatus(null);
+    } finally {
+      polling = false;
     }
+    if (again) { again = false; poll(); return; }
     st.timer = setTimeout(poll, st.active ? 2000 : 10000);
   }
 
@@ -294,9 +302,11 @@ export function createServer({ toast, onStatus }) {
     box.scrollTop = box.scrollHeight;
   }
 
+  let logPolling = false;
   async function pollLog() {
     clearTimeout(st.logTimer);
-    if (!st.active) return;
+    if (!st.active || logPolling) return;   // (one already running schedules the next)
+    logPolling = true;
     try {
       const d = await get("/api/server/log?since=" + st.offset);
       if (d.reset && st.offset > 0) { st.lines = []; $("srvLog").replaceChildren(); }
@@ -307,6 +317,7 @@ export function createServer({ toast, onStatus }) {
         return { time: m ? m[1] : "", text, level, kind: classify(text, level), noise: NOISE.test(text) };
       }));
     } catch { /* the manager is away: the status says so */ }
+    finally { logPolling = false; }
     st.logTimer = setTimeout(pollLog, 1200);
   }
 

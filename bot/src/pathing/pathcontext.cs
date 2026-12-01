@@ -125,7 +125,7 @@ public sealed class PathContext
         }
     }
 
-    public static long Pack(int x, int y, int z) => ((long)(x & 0x3FFFFFF) << 38) | ((long)(z & 0x3FFFFFF) << 12) | (long)(y & 0xFFF);
+    public static long Pack(int x, int y, int z) => BlockPos.Pack(x, y, z);
     public static long Pack(BlockPos p) => Pack(p.X, p.Y, p.Z);
 
     public int State(int x, int y, int z) => _level.GetState(x, y, z);

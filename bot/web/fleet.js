@@ -88,7 +88,7 @@ export function createFleet({ onData, toast }) {
       });
       const d = await r.json();
       if (!d.ok) { toast(d.error || "That did not work", true); return null; }
-      poll(true);
+      poll();
       return d.result;
     } catch (e) {
       toast("Could not reach the bot manager: " + e.message, true);
@@ -96,8 +96,14 @@ export function createFleet({ onData, toast }) {
     }
   }
 
-  async function poll(once) {
+  // one poll loop: a poll asked for while one is running (after an order, a tab switch) runs right after it, and every
+  // poll ends by scheduling the next one (the old "once" polls cleared the loop's timer and never set it again)
+  let polling = false, again = false;
+  async function poll() {
     clearTimeout(state.timer);
+    state.timer = 0;
+    if (polling) { again = true; return; }
+    polling = true;
     try {
       const d = await (await fetch("/api/fleet?after=" + state.lastSeq, { cache: "no-store" })).json();
       state.data = d;
@@ -107,8 +113,11 @@ export function createFleet({ onData, toast }) {
       else addEvents(d.events, false);
     } catch {
       onData(null, false);
+    } finally {
+      polling = false;
     }
-    if (!once || !state.timer) state.timer = setTimeout(poll, state.active ? 700 : 2500);
+    if (again) { again = false; poll(); return; }
+    state.timer = setTimeout(poll, state.active ? 700 : 2500);
   }
 
   function render(d) {

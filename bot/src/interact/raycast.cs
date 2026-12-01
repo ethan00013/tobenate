@@ -42,6 +42,8 @@ public static class Raycast
 
     private static double Frac(double v) => v - Math.Floor(v);
 
+    private static readonly Aabb[] FullCube = { new(0, 0, 0, 1, 1, 1) };
+
     private static RayHit? TestBlock(Level level, BlockRegistry reg, int x, int y, int z, Vec3 from, Vec3 to, bool outlines, bool fluids)
     {
         int st = level.GetState(x, y, z);
@@ -53,7 +55,7 @@ public static class Raycast
         {
             var fk = reg.Fluid(st);
             if (fk != FluidKind.None ? fluids : outlines)
-                shape = new[] { new Aabb(0, 0, 0, 1, fk != FluidKind.None ? Math.Max(0.1, reg.FluidAmount(st) / 9.0) : 1, 1) };
+                shape = fk != FluidKind.None ? new[] { new Aabb(0, 0, 0, 1, Math.Max(0.1, reg.FluidAmount(st) / 9.0), 1) } : FullCube;
             else return null;
         }
         foreach (var b in shape)
@@ -75,26 +77,25 @@ public static class Raycast
         t = 0;
         face = -1;
         double tmin = 0, tmax = 1;
-        double[] o = { from.X, from.Y, from.Z }, d = { to.X - from.X, to.Y - from.Y, to.Z - from.Z };
-        double[] mn = { box.MinX, box.MinY, box.MinZ }, mx = { box.MaxX, box.MaxY, box.MaxZ };
-        for (int a = 0; a < 3; a++)
-        {
-            if (Math.Abs(d[a]) < 1e-12)
-            {
-                if (o[a] < mn[a] || o[a] > mx[a]) return false;
-                continue;
-            }
-            double t1 = (mn[a] - o[a]) / d[a], t2 = (mx[a] - o[a]) / d[a];
-            int f1 = a == 0 ? Face.West : a == 1 ? Face.Down : Face.North;   // entering through the min side
-            int f2 = a == 0 ? Face.East : a == 1 ? Face.Up : Face.South;
-            if (t1 > t2) { (t1, t2) = (t2, t1); (f1, f2) = (f2, f1); }
-            if (t1 > tmin) { tmin = t1; face = f1; }
-            if (t2 < tmax) tmax = t2;
-            if (tmin > tmax) return false;
-        }
+        // (axis by axis without arrays: this runs for every box along every ray)
+        if (!Slab(from.X, to.X - from.X, box.MinX, box.MaxX, Face.West, Face.East, ref tmin, ref tmax, ref face)) return false;
+        if (!Slab(from.Y, to.Y - from.Y, box.MinY, box.MaxY, Face.Down, Face.Up, ref tmin, ref tmax, ref face)) return false;
+        if (!Slab(from.Z, to.Z - from.Z, box.MinZ, box.MaxZ, Face.North, Face.South, ref tmin, ref tmax, ref face)) return false;
         if (face < 0) return false;   // started inside
         t = tmin;
         return true;
+    }
+
+    /// <summary>one axis of the slab test; <paramref name="fMin"/> is the face entered through the min side.</summary>
+    private static bool Slab(double o, double d, double mn, double mx, int fMin, int fMax, ref double tmin, ref double tmax, ref int face)
+    {
+        if (Math.Abs(d) < 1e-12) return !(o < mn || o > mx);
+        double t1 = (mn - o) / d, t2 = (mx - o) / d;
+        int f1 = fMin, f2 = fMax;
+        if (t1 > t2) { (t1, t2) = (t2, t1); (f1, f2) = (f2, f1); }
+        if (t1 > tmin) { tmin = t1; face = f1; }
+        if (t2 < tmax) tmax = t2;
+        return tmin <= tmax;
     }
 
     /// <summary>is the point visible from the eye (nothing solid in between)?</summary>

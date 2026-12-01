@@ -41,7 +41,6 @@ public static class Mth
     public static float Square(float v) => v * v;
     public static double Square(double v) => v * v;
 
-    /// <summary>yaw (degrees) so a player at the origin faces (dx, dz); matches Mth.atan2(dz, dx) - 90.</summary>
     /// <summary>the unit look vector for a yaw / pitch in degrees (Entity.calculateViewVector).</summary>
     public static Vec3 DirectionFromAngles(float yaw, float pitch)
     {
@@ -49,6 +48,7 @@ public static class Mth
         return new Vec3(-Math.Sin(y) * Math.Cos(p), -Math.Sin(p), Math.Cos(y) * Math.Cos(p));
     }
 
+    /// <summary>yaw (degrees) so a player at the origin faces (dx, dz); matches Mth.atan2(dz, dx) - 90.</summary>
     public static float YawTo(double dx, double dz) => (float)(Math.Atan2(dz, dx) * (180.0 / Math.PI) - 90.0);
 
     public static float PitchTo(double dx, double dy, double dz) =>

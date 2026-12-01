@@ -106,8 +106,12 @@ export function createMap({ toast }) {
     }
   }
 
+  // each poll is one loop: called while it runs (a tab switch, another server), it runs again right after that one
+  const busy = [false, false], again = [false, false];
   async function pollIndex() {
     clearTimeout(st.timers[0]);
+    if (busy[0]) { again[0] = true; return; }
+    busy[0] = true;
     if (st.active) {
       try {
         const d = await getJson("/api/map/index?" + qs());
@@ -119,11 +123,15 @@ export function createMap({ toast }) {
         $("mapConn").hidden = false;
       }
     }
+    busy[0] = false;
+    if (again[0]) { again[0] = false; pollIndex(); return; }
     st.timers[0] = setTimeout(pollIndex, st.active ? 2500 : 10000);
   }
 
   async function pollKnown() {
     clearTimeout(st.timers[1]);
+    if (busy[1]) { again[1] = true; return; }
+    busy[1] = true;
     if (st.active && st.server) {
       try {
         const d = await getJson("/api/map/known?" + qs());
@@ -136,6 +144,8 @@ export function createMap({ toast }) {
         renderSide();
       } catch { /* the index poll says so */ }
     }
+    busy[1] = false;
+    if (again[1]) { again[1] = false; pollKnown(); return; }
     st.timers[1] = setTimeout(pollKnown, st.active ? 1500 : 10000);
   }
 

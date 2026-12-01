@@ -160,7 +160,7 @@ function hud(id, value, full, half, empty) {
 
 function renderEffects(effects) {
   $("effects").innerHTML = effects.map((e) =>
-    `<span class="effect"><img src="${texUrl("mob_effect/" + e.name)}" alt="">${capital(e.name.replace(/_/g, " "))} ${roman(e.level)}, ${Math.round(e.ticks / 20)}s</span>`).join("");
+    `<span class="effect"><img src="${texUrl("mob_effect/" + e.name)}" alt="">${capital(e.name.replace(/_/g, " "))} ${roman(e.level)}, ${e.ticks < 0 ? "∞" : Math.round(e.ticks / 20) + "s"}</span>`).join("");
 }
 const roman = (n) => ["", "I", "II", "III", "IV", "V"][n] || n;
 
@@ -190,6 +190,8 @@ async function slotsInto(el, slots, opts = {}) {
     return `<div class="slot${sel}" title="${escapeHtml(title)}">${icon ? `<img src="${icon}" alt="${escapeHtml(name)}">` : `<span class="mono">${escapeHtml(name.slice(0, 2))}</span>`}` +
       `${s.count > 1 ? `<span class="cnt">${s.count}</span>` : ""}${dur}</div>`;
   }));
+  // (the icons are awaited: a newer render may have started meanwhile, and an older one must not land on top of it)
+  if (slotSig.get(el.id) !== sig) return;
   el.innerHTML = parts.join("");
 }
 function renderInventory(d) {

@@ -20,22 +20,16 @@ public sealed class Placer
     private int _cooldown;
     /// <summary>
     /// blocks we placed in our copy of the world before the server said so: the sequence of the click and the block
-    /// the server last told us is there (BlockStatePredictionHandler).
+    /// the server last told us is there (BlockStatePredictionHandler). tick thread only, like everything here.
     /// </summary>
     private readonly Dictionary<BlockPos, (int Seq, int ServerState)> _pending = new();
-    private readonly object _gate = new();
 
     /// <summary>a block we placed that the server has not confirmed yet (it may still be rejected).</summary>
-    public bool IsPending(BlockPos p)
-    {
-        lock (_gate) return _pending.ContainsKey(p);
-    }
+    public bool IsPending(BlockPos p) => _pending.ContainsKey(p);
 
     /// <summary>a change to our copy of the world made ahead of the server (a placement, a break) by click <paramref name="seq"/>.</summary>
-    public void Predicted(BlockPos p, int seq, int stateBefore)
-    {
-        lock (_gate) _pending[p] = (seq, _pending.TryGetValue(p, out var was) ? was.ServerState : stateBefore);
-    }
+    public void Predicted(BlockPos p, int seq, int stateBefore) =>
+        _pending[p] = (seq, _pending.TryGetValue(p, out var was) ? was.ServerState : stateBefore);
 
     /// <summary>
     /// the server's word on a block (a block update). while our own placement there is unconfirmed it is kept for
@@ -43,12 +37,9 @@ public sealed class Placer
     /// </summary>
     public bool ServerSays(BlockPos p, int state)
     {
-        lock (_gate)
-        {
-            if (!_pending.TryGetValue(p, out var e)) return false;
-            _pending[p] = (e.Seq, state);
-            return true;
-        }
+        if (!_pending.TryGetValue(p, out var e)) return false;
+        _pending[p] = (e.Seq, state);
+        return true;
     }
 
     /// <summary>
@@ -58,12 +49,8 @@ public sealed class Placer
     /// </summary>
     public void OnAck(int sequence)
     {
-        List<(BlockPos Pos, int State)> done;
-        lock (_gate)
-        {
-            done = _pending.Where(kv => kv.Value.Seq <= sequence).Select(kv => (kv.Key, kv.Value.ServerState)).ToList();
-            foreach (var d in done) _pending.Remove(d.Pos);
-        }
+        var done = _pending.Where(kv => kv.Value.Seq <= sequence).Select(kv => (Pos: kv.Key, State: kv.Value.ServerState)).ToList();
+        foreach (var d in done) _pending.Remove(d.Pos);
         foreach (var (pos, state) in done)
         {
             if (_bot.Level.GetState(pos.X, pos.Y, pos.Z) != state)
@@ -107,7 +94,7 @@ public sealed class Placer
     /// <summary>new world / death: unconfirmed placements will never be acked.</summary>
     public void Reset()
     {
-        lock (_gate) _pending.Clear();
+        _pending.Clear();
         _cooldown = 0;
     }
 
@@ -177,7 +164,7 @@ public sealed class Placer
             (float)(point.X - s.X), (float)(point.Y - s.Y), (float)(point.Z - s.Z), false, seq));
         _bot.Send(PlayPackets.Punch());
         Predicted(target, seq, cur);
-        _cooldown = 4;   // Minecraft.rightClickDelay
+        _cooldown = Constants.RightClickDelayTicks;   // Minecraft.rightClickDelay
         if (info?.Block != null && GameData.Block(info.Block) is { } placed)
         {
             _bot.SetBlockLocal(target.X, target.Y, target.Z, placed.DefaultState);
@@ -215,7 +202,7 @@ public sealed class Placer
         _bot.Send(PlayPackets.UseItemOn(0, pos.X, pos.Y, pos.Z, face,
             (float)(point.X - pos.X), (float)(point.Y - pos.Y), (float)(point.Z - pos.Z), false, _bot.NextSequence()));
         _bot.Send(PlayPackets.Punch());
-        _cooldown = 4;
+        _cooldown = Constants.RightClickDelayTicks;
         return true;
     }
 }

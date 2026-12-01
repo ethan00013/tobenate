@@ -227,6 +227,21 @@ public static class Constants
     public const int CrowdYieldTicks = 12;
     /// <summary>nodes a path search may expand when closing in on a fighter: enough to plan a tower up to someone on a sky platform.</summary>
     public const int NavNodesFight = 16000;
+    /// <summary>ms of path search per tick (the tick is 50), and for the next leg planned while walking the last one.</summary>
+    public const double NavSearchBudgetMs = 18, NavAheadBudgetMs = 4;
+    /// <summary>a partial path is this far walked (fraction of its steps, or steps left) when the next leg starts being planned.</summary>
+    public const double NavAheadAt = 0.7;
+    public const int NavAheadSteps = 15;
+    /// <summary>ticks standing on the same block (not digging) before the path is given up on and searched again.</summary>
+    public const int NavStuckTicks = 160;
+    /// <summary>ticks one step may take without digging before it is given up on (25 s).</summary>
+    public const int NavStepTimeoutTicks = 500;
+    /// <summary>replans (and next legs) one trip may take before it fails.</summary>
+    public const int NavMaxReplans = 60;
+    /// <summary>ticks to wait for a clicked door to swing open, and after which two clicks that did not open it give up.</summary>
+    public const int NavDoorWaitTicks = 20, NavDoorGiveUpTicks = 60;
+    /// <summary>ticks a goal that just failed stays failed when asked for again the same way (nothing in the bag changed).</summary>
+    public const int NavFailBackoffTicks = 20;
 
     /// <summary>blocks not to stand on: they hurt (magma, cactus), sink (powder snow). beds (bounce) come from #beds.</summary>
     public static readonly HashSet<string> BadFloorBlocks = new() { "magma_block", "cactus", "powder_snow" };
@@ -254,6 +269,28 @@ public static class Constants
     public const int AtlasSaveMs = 30_000, AtlasRescanMs = 10_000;
     /// <summary>the most markers the map keeps, and the longest label and note.</summary>
     public const int MapMarkersMax = 2000, MapMarkerLabel = 60, MapMarkerNote = 500;
+    /// <summary>ms a page counts as watching after it last asked: the full state, the block box, the live feed.</summary>
+    public const int WebStateWatchMs = 4000, WebBlocksWatchMs = 5000, WebLiveListenMs = 3000;
+    /// <summary>the live feed: how often it looks for a new line (ms), and the most it stays silent before a keep-alive comment.</summary>
+    public const int WebLivePollMs = 25, WebLivePingMs = 3000;
+
+    // ------------------------------------------------------------------ connection and hands
+
+    /// <summary>ms without a packet (or with a send stuck) before the connection counts as dead (the game's read timeout is 30 s).</summary>
+    public const int NetTimeoutMs = 30_000;
+    /// <summary>ms a connection attempt may take.</summary>
+    public const int NetConnectTimeoutMs = 10_000;
+    /// <summary>the chunks per tick we tell the server we can take (ChunkBatchReceived; what an idle client reports).</summary>
+    public const float ChunkBatchRate = 25f;
+    /// <summary>ticks on the death screen before asking to respawn.</summary>
+    public const int RespawnDelayTicks = 30;
+    /// <summary>ms the shutdown waits for the bots to end their runs (and save their memory).</summary>
+    public const int ShutdownWaitMs = 5000;
+    /// <summary>a block being dug must stay this close to the eyes (the server allows 4.5 + 1); ticks between breaks (destroyDelay).</summary>
+    public const double DigReach = 5.2;
+    public const int DestroyDelayTicks = 5;
+    /// <summary>ticks between right clicks (Minecraft.rightClickDelay).</summary>
+    public const int RightClickDelayTicks = 4;
 
     // ------------------------------------------------------------------ opportunities
 

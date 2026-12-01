@@ -53,7 +53,7 @@ public sealed class ConfigurationHandler
                     names.Add(Items.SyncedRegistries.Strip(r.ReadString()));
                     if (r.ReadBool()) NbtReader.ReadNetwork(r);
                 }
-                Items.SyncedRegistries.Set(registry, names);
+                _bot.Registries.SetEntries(registry, names);
                 Log.Debug($"registry {registry}: {n} entries");
                 break;
             }

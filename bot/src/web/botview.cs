@@ -24,7 +24,10 @@ public sealed class BotView
     public void Capture(Ai.Brain brain)
     {
         var bot = brain.Bot;
-        if (bot.TickCount % Constants.FleetSummaryInterval == 0) Summary = BotSummary.Of(brain);
+        if (bot.TickCount % Constants.FleetSummaryInterval == 0)
+        {
+            Summary = BotSummary.Of(brain);
+        }
         Full.Capture(brain);
         Live.Capture(bot);
     }
@@ -36,10 +39,10 @@ public sealed class BotView
     }
 }
 
-/// <summary>a bot in one line: enough for a card on the fleet page and for the squad (who is where).</summary>
 /// <summary>one line of a plan for the fleet's plans view: a task in the chain, or a milestone of the end run.</summary>
 public sealed record PlanStep(string Label, string Status);
 
+/// <summary>a bot in one line: enough for a card on the fleet page and for the squad (who is where).</summary>
 public sealed record BotSummary(
     double X, double Y, double Z, string Dimension, float Health, int Food, int Armor, bool Dead,
     string Doing, string? Target, long Tick, string[] Players, double Gear, string? Assigned,
@@ -55,6 +58,23 @@ public sealed record BotSummary(
         return list.ToArray();
     }
 
+    /// <summary>
+    /// tells the other bots where the real players are (they are the targets): a sighting from any of us helps all of us.
+    /// (on the summary's cadence, by <see cref="BotView.Capture"/>; building the summary itself changes nothing.)
+    /// </summary>
+    public static void ReportSightings(Ai.Brain brain)
+    {
+        var bot = brain.Bot;
+        string dim = bot.Level.DimensionName.Replace("minecraft:", "");
+        foreach (var e in bot.Entities.Within(bot.Body.Pos, 160, e => e.IsPlayer && e.Id != bot.EntityId))
+        {
+            string who = bot.Entities.NameOf(e);
+            // (what they wear too: the fleet splits its hunters by how dangerous each target is)
+            if (who.Length > 0) Manage.Coordinator.Report(who, e.Position, dim, e.Motion, Entities.GearScore.Of(e), e.Health, bot.Config.Username,
+                    Ai.Pvp.FightModel.Of(e).WithHealth(20));
+        }
+    }
+
     public static BotSummary Of(Ai.Brain brain)
     {
         var bot = brain.Bot;
@@ -62,15 +82,6 @@ public sealed record BotSummary(
         string dim = bot.Level.DimensionName.Replace("minecraft:", "");
         string? target = brain.Current?.CombatTarget;
         var names = bot.Players.All.Select(p => p.Name).ToArray();
-
-        // tell the other bots where the real players are (they are the targets): a sighting from any of us helps all of us
-        foreach (var e in bot.Entities.Within(pos, 160, e => e.IsPlayer && e.Id != bot.EntityId))
-        {
-            string who = bot.Entities.NameOf(e);
-            // (what they wear too: the fleet splits its hunters by how dangerous each target is)
-            if (who.Length > 0) Manage.Coordinator.Report(who, e.Position, dim, e.Motion, Entities.GearScore.Of(e), e.Health, bot.Config.Username,
-                    Ai.Pvp.FightModel.Of(e).WithHealth(20));
-        }
 
         return new BotSummary(Math.Round(pos.X, 1), Math.Round(pos.Y, 1), Math.Round(pos.Z, 1), dim,
             (float)Math.Round(bot.Status.Health, 1), bot.Status.Food, (int)Math.Round(brain.Survival.Armor()), bot.Status.Dead,

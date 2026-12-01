@@ -31,9 +31,28 @@ public static class Atlas
 
     private static string Short(string dim) => dim.StartsWith("minecraft:") ? dim[10..] : dim;
 
-    private static string Safe(string s) => string.Concat(s.Select(ch => char.IsLetterOrDigit(ch) || ch is '-' or '.' ? ch : '_'));
+    /// <summary>
+    /// a name as a folder name: letters, digits, '-' and '.' only, and never starting with a '.' (".." would be the
+    /// folder above, "." this one).
+    /// </summary>
+    private static string Safe(string s)
+    {
+        var chars = s.Select(ch => char.IsLetterOrDigit(ch) || ch is '-' or '.' ? ch : '_').ToArray();
+        for (int i = 0; i < chars.Length && chars[i] == '.'; i++) chars[i] = '_';
+        return chars.Length == 0 ? "_" : new string(chars);
+    }
 
-    /// <summary>the map of a server's dimension; made (and read from disk) the first time it is asked for.</summary>
+    /// <summary>
+    /// the map of a server's dimension if there is one (in memory or on disk), else null. for readers (the website):
+    /// asking for a map never makes one, nor any folder.
+    /// </summary>
+    public static AtlasWorld? Find(string server, string dim)
+    {
+        All();   // (the maps on disk, once)
+        return Worlds.TryGetValue(server + "|" + Short(dim), out var w) ? w : null;
+    }
+
+    /// <summary>the map of a server's dimension; made (and read from disk) the first time it is asked for. for the bots.</summary>
     public static AtlasWorld World(string server, string dim)
     {
         dim = Short(dim);

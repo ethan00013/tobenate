@@ -7,7 +7,10 @@ public sealed class ChunkColumn
 {
     public int ChunkX { get; }
     public int ChunkZ { get; }
-    public int MinY { get; }
+    /// <summary>the column's key in the level (<see cref="Level.ChunkKey"/>).</summary>
+    public long Key { get; }
+    /// <summary>the world's bottom; set when the column goes into the level (it may be decoded before the dimension is known).</summary>
+    public int MinY { get; internal set; }
     private readonly int[]?[] _sections;
     // light per section, as the server sends it: one more section below and above the world (index 0 = the one
     // under MinY). null = not sent; Empty = all 0. 2048 bytes, a nibble per block, y,z,x order
@@ -20,6 +23,7 @@ public sealed class ChunkColumn
     {
         ChunkX = cx;
         ChunkZ = cz;
+        Key = Level.ChunkKey(cx, cz);
         MinY = minY;
         _sections = sections;
         _sky = new byte[]?[sections.Length + 2];

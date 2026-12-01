@@ -56,7 +56,7 @@ public static class Moves
     private static bool Exposed(PathContext c, int x, int y, int z)
     {
         int open = 0;
-        foreach (var (ex, ez) in new[] { (1, 0), (-1, 0), (0, 1), (0, -1) })
+        foreach (var (ex, ez) in Cardinal)
         {
             int drop = 0;
             while (drop < 4 && c.Passable(x + ex, y - 1 - drop, z + ez)) drop++;
@@ -89,7 +89,7 @@ public static class Moves
         // nether: keep a block or two from a long drop. a fireball's blast knocked a bot off a ledge 48 blocks into lava
         if (c.InNether)
         {
-            foreach (var (ex, ez) in new[] { (1, 0), (-1, 0), (0, 1), (0, -1) })
+            foreach (var (ex, ez) in Cardinal)
             {
                 if (c.Passable(x + ex, y - 1, z + ez) && c.Passable(x + ex, y, z + ez))
                 {
@@ -312,7 +312,6 @@ public static class Moves
                 if (dy == 1 && (n != 2 || deep)) continue;   // up a block only over a one block gap, and not over a drop
                 // going down over something we could just step down into (stairs going down, a one deep ditch): walk it
                 if (dy < 0 && depth <= 2) continue;
-                if (dy == 0 && n > 4) continue;
                 if (dy < 0 && n < 2) continue;
                 int ty = y + dy;
                 // the jump's arc adds to the drop: two blocks down from a running jump is a fall of 3.25 (half a heart)

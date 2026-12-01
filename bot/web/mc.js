@@ -3,7 +3,7 @@
 // tools/webassets/extract_textures.py from the client jar.
 
 const images = new Map();
-let meta = null;
+let meta = null, metaLoading = null;
 
 export function img(path) {
   if (!images.has(path)) {
@@ -19,9 +19,17 @@ export function img(path) {
 
 export const texUrl = (tex) => `mc/${tex}.png`;
 
-/** blocks.json, items.json, tints.json and the biome tint colours sampled from the colormaps. */
-export async function load() {
-  if (meta) return meta;
+/**
+ * blocks.json, items.json, tints.json and the biome tint colours sampled from the colormaps. every caller shares the
+ * one download (the first icons all ask at once); a failed one is tried again next time.
+ */
+export function load() {
+  if (meta) return Promise.resolve(meta);
+  if (!metaLoading) metaLoading = loadMeta().catch((e) => { metaLoading = null; throw e; });
+  return metaLoading;
+}
+
+async function loadMeta() {
   const [blocks, items, tints] = await Promise.all(
     ["blocks", "items", "tints"].map((n) => fetch(`mc/${n}.json`).then((r) => r.json())));
   // GrassColor / FoliageColor.get: the colormap pixel at (1 - temperature, 1 - downfall * temperature)
@@ -80,13 +88,17 @@ const icons = new Map();
 /** an item's icon as an image URL (a flat sprite, or a rendered cube for a block item), or null. */
 export function itemIcon(name) {
   if (!name) return Promise.resolve(null);
-  if (!icons.has(name)) icons.set(name, (async () => {
-    await load();
-    const it = meta.items[name];
-    if (!it) return meta.blocks[name] ? cube(name) : null;
-    if (it.tex) return texUrl(it.tex);
-    return cube(it.block);
-  })());
+  if (!icons.has(name)) {
+    const p = (async () => {
+      await load();
+      const it = meta.items[name];
+      if (!it) return meta.blocks[name] ? cube(name) : null;
+      if (it.tex) return texUrl(it.tex);
+      return cube(it.block);
+    })();
+    // (a failure, the data not loading say, is not kept: the next call tries again)
+    icons.set(name, p.catch((e) => { icons.delete(name); throw e; }));
+  }
   return icons.get(name);
 }
 

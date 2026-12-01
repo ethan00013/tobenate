@@ -26,7 +26,7 @@ public sealed class Snapshot
     /// <summary>the latest state. asking for it tells the bot someone is watching, so it keeps the full state fresh (it is skipped otherwise).</summary>
     public string Json
     {
-        get { Interlocked.Exchange(ref _wantedUntil, Environment.TickCount64 + 4000); return _json; }
+        get { Interlocked.Exchange(ref _wantedUntil, Environment.TickCount64 + Constants.WebStateWatchMs); return _json; }
     }
 
     public void Capture(Brain brain)
@@ -71,7 +71,8 @@ public sealed class Snapshot
             dayTime = st.DayTime,
             night = st.IsNight,
             dead = st.Dead,
-            effects = st.Effects.Select(e => new { name = e.Key.Replace("minecraft:", ""), level = e.Value.Amplifier + 1, ticks = e.Value.Duration }),
+            // ticks left now (-1: infinite), counted down from when the server sent each one
+            effects = st.Effects.Select(e => new { name = e.Key.Replace("minecraft:", ""), level = e.Value.Amplifier + 1, ticks = Core.PlayerStatus.TicksLeft(e.Value, bot.TickCount) }),
             doing = brain.Describe(),
             survival = brain.Survival.State,
             detour = brain.Opportunities.Current?.Name,
@@ -228,7 +229,6 @@ public sealed class Snapshot
             PlanMethod.Kill => "hunt " + Pretty(p.Mob ?? "?"),
             PlanMethod.FillBucket => "fill a bucket",
             PlanMethod.CastObsidian => "water on lava",
-            PlanMethod.Explore => "explore",
             _ => "no way",
         };
         string alts = p.Considered.Count > 1

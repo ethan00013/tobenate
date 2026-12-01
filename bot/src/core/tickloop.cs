@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 
 namespace Tobenate.Core;
 
@@ -19,21 +20,37 @@ public sealed class TickLoop
 
     public void Run()
     {
-        var clock = Stopwatch.StartNew();
-        double nextTick = TickMs;
-        while (_running())
+        // windows sleeps in steps of its timer resolution (15.6 ms by default): a 1 ms sleep could take a third of a
+        // tick and the ticks bunched up. ask for 1 ms while the loop runs (the game's client does the same)
+        bool fineTimer = OperatingSystem.IsWindows() && TimeBeginPeriod(1) == 0;
+        try
         {
-            double now = clock.Elapsed.TotalMilliseconds;
-            if (now < nextTick)
+            var clock = Stopwatch.StartNew();
+            double nextTick = TickMs;
+            while (_running())
             {
-                Thread.Sleep((int)Math.Max(1, Math.Min(nextTick - now, 5)));
-                continue;
-            }
+                double now = clock.Elapsed.TotalMilliseconds;
+                if (now < nextTick)
+                {
+                    Thread.Sleep((int)Math.Max(1, Math.Min(nextTick - now, 5)));
+                    continue;
+                }
 
-            // if we fell far behind (e.g. a debugger pause) do not try to catch up with a burst of ticks
-            if (now - nextTick > 1000) nextTick = now;
-            nextTick += TickMs;
-            _tick();
+                // if we fell far behind (e.g. a debugger pause) do not try to catch up with a burst of ticks
+                if (now - nextTick > 1000) nextTick = now;
+                nextTick += TickMs;
+                _tick();
+            }
+        }
+        finally
+        {
+            if (fineTimer) TimeEndPeriod(1);
         }
     }
+
+    [DllImport("winmm.dll", EntryPoint = "timeBeginPeriod")]
+    private static extern uint TimeBeginPeriod(uint ms);
+
+    [DllImport("winmm.dll", EntryPoint = "timeEndPeriod")]
+    private static extern uint TimeEndPeriod(uint ms);
 }

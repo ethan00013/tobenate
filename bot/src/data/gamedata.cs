@@ -327,8 +327,6 @@ public static class GameData
 
     public static string BlockName(int state) => BlockOfState(state).Name;
     public static bool IsReplaceable(int state) => (uint)state < (uint)_stateFlags.Length && (_stateFlags[state] & 1) != 0;
-    public static bool HasBlockEntity(int state) => (uint)state < (uint)_stateFlags.Length && (_stateFlags[state] & 2) != 0;
-    public static bool IsSolidRender(int state) => (uint)state < (uint)_stateFlags.Length && (_stateFlags[state] & 4) != 0;
     public static string StateProps(int state) => (uint)state < (uint)_stateProps.Length ? _stateProps[state] : "";
 
     /// <summary>value of one block state property ("lit", "age", "level"...), or null.</summary>
@@ -351,18 +349,6 @@ public static class GameData
 
     public static string RegistryName(string registry, int id) =>
         Registries.TryGetValue(registry, out var a) && (uint)id < (uint)a.Length ? a[id] : $"#{id}";
-
-    public static int RegistryId(string registry, string name) =>
-        Registries.TryGetValue(registry, out var a) ? Array.IndexOf(a, name) : -1;
-
-    /// <summary>every state id of the named blocks.</summary>
-    public static IEnumerable<int> StatesOf(string block)
-    {
-        var b = Block(block);
-        if (b == null) yield break;
-        int end = b.Id + 1 < BlocksById.Length ? BlocksById[b.Id + 1].FirstState : _stateFlags.Length;
-        for (int s = b.FirstState; s < end; s++) yield return s;
-    }
 
     public static int StateCount => _stateFlags.Length;
 

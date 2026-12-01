@@ -12,7 +12,6 @@ public sealed class PlayerList
     private readonly Dictionary<Guid, PlayerInfo> _players = new();
 
     public event Action<PlayerInfo>? PlayerAdded;
-    public event Action<PlayerInfo>? PlayerRemoved;
 
     public IEnumerable<PlayerInfo> All => _players.Values;
 
@@ -27,10 +26,7 @@ public sealed class PlayerList
         if (isNew) PlayerAdded?.Invoke(p);
     }
 
-    public void Remove(Guid id)
-    {
-        if (_players.Remove(id, out var p)) PlayerRemoved?.Invoke(p);
-    }
+    public void Remove(Guid id) => _players.Remove(id);
 
     public void Clear() => _players.Clear();
 }

@@ -169,14 +169,14 @@ public static class WebServer
                 }
                 // nothing new (bot offline or idle): a comment now and then, so a closed page shows up as a failed
                 // write instead of this loop polling for it forever
-                else if (Environment.TickCount64 - lastWrite > 3000) bytes = Ping;
+                else if (Environment.TickCount64 - lastWrite > Constants.WebLivePingMs) bytes = Ping;
                 if (bytes != null)
                 {
                     await output.WriteAsync(bytes);
                     await output.FlushAsync();
                     lastWrite = Environment.TickCount64;
                 }
-                await Task.Delay(25);
+                await Task.Delay(Constants.WebLivePollMs);
             }
         }
         catch { /* the page went away */ }

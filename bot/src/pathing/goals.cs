@@ -182,13 +182,17 @@ public sealed class GoalReachOutside : IGoal
 {
     private readonly GoalReach _reach;
     private readonly HashSet<BlockPos> _outside;
+    /// <summary>which cells (order free), for the text: two sets of the same size are not the same goal.</summary>
+    private readonly long _cellsHash;
     public GoalReachOutside(BlockPos p, double reach, HashSet<BlockPos> outside)
     {
         _reach = new GoalReach(p, reach);
         _outside = outside;
+        const long Mix = unchecked((long)0x9E3779B97F4A7C15UL);
+        foreach (var c in outside) _cellsHash += unchecked(c.Pack() * Mix) >>> 7;
     }
     public bool IsEnd(int x, int y, int z) =>
         _reach.IsEnd(x, y, z) && !_outside.Contains(new BlockPos(x, y, z)) && !_outside.Contains(new BlockPos(x, y + 1, z));
     public double Heuristic(int x, int y, int z) => _reach.Heuristic(x, y, z);
-    public override string ToString() => $"outside {_outside.Count} cells, " + _reach;
+    public override string ToString() => $"outside {_outside.Count} cells #{_cellsHash:x}, " + _reach;
 }

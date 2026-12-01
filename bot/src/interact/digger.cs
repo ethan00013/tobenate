@@ -52,7 +52,13 @@ public sealed class Digger
         _bot.Look.LookAtPoint(Face.Point(pos, face));
 
         if (_destroyDelay > 0) { _destroyDelay--; return false; }
-        if (pos.DistSqr(eye) > 5.2 * 5.2) return false;   // out of reach (server allows 4.5 + 1)
+        if (pos.DistSqr(eye) > Constants.DigReach * Constants.DigReach)
+        {
+            // out of reach (server allows 4.5 + 1): give the break up, so nobody waits on a dig that is not happening
+            // (the navigator counts digging as progress)
+            Abort();
+            return false;
+        }
 
         var held = _bot.Inventory.Inv.MainHand;
         float perTick = MiningSpeed.ProgressPerTick(block, held, Conditions());
@@ -89,7 +95,7 @@ public sealed class Digger
             Predict(pos, seq);
             _target = null;
             _progress = 0f;
-            _destroyDelay = 5;
+            _destroyDelay = Constants.DestroyDelayTicks;
             return true;
         }
         if (face != _face)
@@ -122,15 +128,19 @@ public sealed class Digger
         _bot.SetBlockLocal(p.X, p.Y, p.Z, now);
     }
 
+    /// <summary>tells the server the break in progress is given up (ABORT_DESTROY_BLOCK) and forgets it.</summary>
+    private void Abort()
+    {
+        if (_target is not { } t) return;
+        _bot.Send(PlayPackets.PlayerAction(PlayPackets.ActionAbortDestroy, t.X, t.Y, t.Z, _face, 0));
+        _target = null;
+        _progress = 0f;
+    }
+
     /// <summary>end of tick: abort a break the caller no longer asks for.</summary>
     public void EndTick()
     {
-        if (!_calledThisTick && _target is { } t)
-        {
-            _bot.Send(PlayPackets.PlayerAction(PlayPackets.ActionAbortDestroy, t.X, t.Y, t.Z, _face, 0));
-            _target = null;
-            _progress = 0f;
-        }
+        if (!_calledThisTick) Abort();
         if (!_calledThisTick && _destroyDelay > 0) _destroyDelay--;
         _calledThisTick = false;
     }

@@ -101,7 +101,7 @@ public static class ItemStackReader
     }
 
     /// <summary>ByteBufCodecs.holder: 0 = inline value, otherwise registry id + 1.</summary>
-    private static void Holder(PacketReader r, Action<PacketReader> direct, string what)
+    private static void Holder(PacketReader r, Action<PacketReader> direct)
     {
         if (r.ReadVarInt() == 0) direct(r);
     }
@@ -121,7 +121,7 @@ public static class ItemStackReader
     }
 
     private static void SoundEvent(PacketReader r) =>
-        Holder(r, x => { x.ReadString(); Optional(x, y => y.ReadFloat()); }, "sound");
+        Holder(r, x => { x.ReadString(); Optional(x, y => y.ReadFloat()); });   // sound event
 
     private static void FireworkExplosion(PacketReader r)
     {
@@ -216,17 +216,17 @@ public static class ItemStackReader
                 HolderSet(r);
                 break;
             case "trim":
-                Holder(r, x => { Str(x); Nbt(x); }, "trim_material");   // material: palette id + description
-                Holder(r, x => { Str(x); Nbt(x); x.ReadBool(); }, "trim_pattern");
+                Holder(r, x => { Str(x); Nbt(x); });   // trim material: palette id + description
+                Holder(r, x => { Str(x); Nbt(x); x.ReadBool(); });   // trim pattern
                 break;
             case "provides_trim_material":
-                Holder(r, x => { Str(x); Nbt(x); }, "trim_material");
+                Holder(r, x => { Str(x); Nbt(x); });   // trim material
                 break;
             case "provides_banner_patterns":
                 HolderSet(r);
                 break;
             case "banner_patterns":
-                List(r, x => { Holder(x, y => { Str(y); Str(y); }, "banner_pattern"); x.ReadVarInt(); });
+                List(r, x => { Holder(x, y => { Str(y); Str(y); }); x.ReadVarInt(); });   // banner pattern, dye colour
                 break;
             case "container":
                 List(r, x => Optional(x, y => ReadTemplate(y)));

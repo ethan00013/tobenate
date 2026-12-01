@@ -25,17 +25,6 @@ public static class Face
         return dz > 0 ? South : North;
     }
 
-    /// <summary>the face from <paramref name="from"/> towards an adjacent <paramref name="to"/>.</summary>
-    public static int Between(BlockPos from, BlockPos to)
-    {
-        int dx = to.X - from.X, dy = to.Y - from.Y, dz = to.Z - from.Z;
-        if (dy > 0) return Up;
-        if (dy < 0) return Down;
-        if (dx > 0) return East;
-        if (dx < 0) return West;
-        return dz > 0 ? South : North;
-    }
-
     /// <summary>a point on the given face of the block (slightly inset so it is unambiguously on that face).</summary>
     public static Vec3 Point(BlockPos p, int face, double u = 0.5, double v = 0.5)
     {
@@ -46,9 +35,4 @@ public static class Face
         else { x = u; y = v; z = nz > 0 ? 1 : 0; }                // north / south: u along x, v along y
         return new Vec3(p.X + x, p.Y + y, p.Z + z);
     }
-
-    public static string Name(int face) => face switch
-    {
-        Down => "down", Up => "up", North => "north", South => "south", West => "west", _ => "east"
-    };
 }

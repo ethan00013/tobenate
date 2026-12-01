@@ -8,6 +8,8 @@ namespace Tobenate.Net;
 public readonly record struct InboundPacket(int Id, byte[] Buffer, int Offset, int Length)
 {
     public PacketReader Reader() => new(Buffer, Offset, Length);
+    /// <summary>the packet already decoded on the network thread (a chunk: <see cref="Handlers.PlayHandler.ParsedChunk"/>), or null.</summary>
+    public object? Parsed { get; init; }
 }
 
 /// <summary>
@@ -33,15 +35,36 @@ public sealed class Connection : IDisposable
     {
         _tcp = tcp;
         _tcp.NoDelay = true;
+        // like the game's ReadTimeoutHandler: a server that says nothing for this long is gone (the keep alive comes every
+        // 15 s), and a connection that died without a reset must end so the bot reconnects. a send that cannot get out
+        // for as long fails the same way instead of blocking the tick thread for good
+        _tcp.ReceiveTimeout = Constants.NetTimeoutMs;
+        _tcp.SendTimeout = Constants.NetTimeoutMs;
         _net = tcp.GetStream();
         _stream = new BufferedStream(_net, 1 << 16);
     }
 
-    public static async Task<Connection> ConnectAsync(string host, int port)
+    /// <summary>connects, giving up after <see cref="Constants.NetConnectTimeoutMs"/> or when <paramref name="ct"/> is cancelled.</summary>
+    public static async Task<Connection> ConnectAsync(string host, int port, CancellationToken ct = default)
     {
         var tcp = new TcpClient();
-        await tcp.ConnectAsync(host, port);
-        return new Connection(tcp);
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(Constants.NetConnectTimeoutMs);
+            await tcp.ConnectAsync(host, port, timeout.Token);
+            return new Connection(tcp);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            tcp.Dispose();
+            throw new TimeoutException($"no answer from {host}:{port} within {Constants.NetConnectTimeoutMs / 1000} s");
+        }
+        catch
+        {
+            tcp.Dispose();
+            throw;
+        }
     }
 
     public void StartReading()
@@ -151,6 +174,10 @@ public sealed class Connection : IDisposable
                 int id = pr.ReadVarInt();
                 PacketReceived?.Invoke(new InboundPacket(id, data, pr.Position, offset + length - pr.Position));
             }
+        }
+        catch (IOException e) when (e.InnerException is SocketException { SocketErrorCode: SocketError.TimedOut })
+        {
+            Close($"timed out (nothing from the server for {Constants.NetTimeoutMs / 1000} s)");
         }
         catch (Exception e)
         {

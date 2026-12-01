@@ -14,7 +14,6 @@ public sealed class TrackedEntity
     public Vec3 Position { get; set; }
     /// <summary>where the entity was when it appeared (a thrown eye of ender's flight starts there).</summary>
     public Vec3 SpawnPosition { get; }
-    public Vec3 LastPosition { get; set; }
     public Vec3 Velocity { get; set; }
     /// <summary>
     /// how it has actually been moving (blocks a tick), from the position updates: the server sends velocity only for
@@ -67,7 +66,6 @@ public sealed class TrackedEntity
         TypeId = typeId;
         Type = GameData.EntityType(typeId);
         Position = pos;
-        LastPosition = pos;
         SpawnPosition = pos;
     }
 

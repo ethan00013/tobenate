@@ -36,7 +36,9 @@ public static class FleetApi
                 case "/api/bots/start" when method == "POST":
                 {
                     var names = Targets(m, body);
-                    _ = m.StartMany(names);
+                    // (runs on: a failure is logged, never lost unobserved)
+                    m.StartMany(names).ContinueWith(t => Log.Warn("[web] starting bots failed: " + t.Exception?.GetBaseException().Message),
+                        TaskContinuationOptions.OnlyOnFaulted);
                     return Ok(new { started = names });
                 }
 

@@ -13,6 +13,16 @@ public readonly record struct BlockPos(int X, int Y, int Z)
     public double DistSqr(Vec3 p) => Mth.Square(X + 0.5 - p.X) + Mth.Square(Y + 0.5 - p.Y) + Mth.Square(Z + 0.5 - p.Z);
     public int Manhattan(BlockPos o) => Math.Abs(X - o.X) + Math.Abs(Y - o.Y) + Math.Abs(Z - o.Z);
     public static BlockPos Of(Vec3 v) => new(Mth.Floor(v.X), Mth.Floor(v.Y), Mth.Floor(v.Z));
+
+    /// <summary>BlockPos.asLong: x 26 bits | z 26 bits | y 12 bits.</summary>
+    public static long Pack(int x, int y, int z) =>
+        ((long)(x & 0x3FFFFFF) << 38) | ((long)(z & 0x3FFFFFF) << 12) | (long)(y & 0xFFF);
+
+    public long Pack() => Pack(X, Y, Z);
+
+    /// <summary>BlockPos.of(long): the packing above, every part signed.</summary>
+    public static BlockPos Unpack(long pos) =>
+        new((int)(pos >> 38), (int)(pos << 52 >> 52), (int)(pos << 26 >> 38));
     public override string ToString() => $"{X} {Y} {Z}";
 }
 
@@ -57,9 +67,7 @@ public sealed class BlockIndex
             or "trapped_chest" or "anvil" or "enchanting_table" or "brewing_stand"
             || n.EndsWith("_bed") || n.EndsWith("_leaves") || n.EndsWith("shulker_box");
 
-    private static long Key(int cx, int cz) => ((long)cx << 32) | (uint)cz;
-
-    public int RememberedChunks => _chunks.Count;
+    private static long Key(int cx, int cz) => Level.ChunkKey(cx, cz);
 
     /// <summary>has this chunk (chunk coordinates) ever been loaded in the current dimension?</summary>
     public bool Seen(int cx, int cz) => _chunks.ContainsKey(Key(cx, cz));
@@ -86,8 +94,6 @@ public sealed class BlockIndex
             if (c != null) Scan(c, e, onlyBlock: b.Id);
         }
     }
-
-    public bool IsTracked(string blockName) => GameData.Block(blockName) is { } b && _tracked[b.Id];
 
     public void OnChunkLoaded(ChunkColumn c)
     {
@@ -179,6 +185,14 @@ public sealed class BlockIndex
         }
         var found = new List<(BlockPos P, double D)>();
         if (ids.Count == 0) return new List<BlockPos>();
+        // the limit nearest distances seen so far (a max-heap: the top is the worst one kept), for the early stop below
+        var nearest = new PriorityQueue<double, double>(Math.Max(1, limit + 1));
+        void Found(BlockPos p, double d)
+        {
+            found.Add((p, d));
+            nearest.Enqueue(d, -d);
+            if (nearest.Count > limit) nearest.Dequeue();
+        }
         // the index keeps a limited number of very common blocks per chunk; look at the blocks right around us too
         var seen = new HashSet<BlockPos>();
         {
@@ -196,7 +210,7 @@ public sealed class BlockIndex
                 var p = new BlockPos(x, y, z);
                 double d = p.DistSqr(from);
                 if (d > maxSq0 || (filter != null && !filter(p, st))) continue;
-                found.Add((p, d));
+                Found(p, d);
                 seen.Add(p);
             }
         }
@@ -224,12 +238,12 @@ public sealed class BlockIndex
                         if (e.Loaded && GameData.BlockOfState(state).Id != id) continue;   // stale
                         if (filter != null && !filter(p, state)) continue;
                         if (seen.Contains(p)) continue;
-                        found.Add((p, d));
+                        Found(p, d);
                     }
                 }
             }
             // stop once we have enough and the next ring cannot be closer than the worst we keep
-            if (found.Count >= limit && ring * 16 > Math.Sqrt(found.OrderBy(f => f.D).ElementAt(limit - 1).D) + 16) break;
+            if (found.Count >= limit && limit > 0 && ring * 16 > Math.Sqrt(nearest.Peek()) + 16) break;
         }
         return found.OrderBy(f => f.D).Take(limit).Select(f => f.P).ToList();
     }

@@ -13,20 +13,22 @@ public sealed class Level
     public int LoadedChunkCount => _chunks.Count;
     public WorldBorder Border { get; } = new();
 
-    private static long Key(int cx, int cz) => ((long)cx << 32) | (uint)cz;
+    /// <summary>a chunk column's key: x in the high 32 bits, z in the low.</summary>
+    public static long ChunkKey(int cx, int cz) => ((long)cx << 32) | (uint)cz;
+    private static long Key(int cx, int cz) => ChunkKey(cx, cz);
 
     // the column the last lookup hit: path searches and collision read many blocks in a row from the same column,
-    // and a dictionary lookup per block was most of their time. one reference (swapped whole), so a read from another
-    // thread sees a matching key and column or a miss, never a mix
-    private sealed record LastColumn(long Key, ChunkColumn Column);
-    private LastColumn? _last;
+    // and a dictionary lookup per block was most of their time. one reference to the column, which carries its own
+    // key, so a read from another thread sees a matching key and column or a miss, never a mix (and nothing is
+    // allocated when the lookups move between columns)
+    private ChunkColumn? _last;
 
     private ChunkColumn? Column(long key)
     {
         var l = _last;
-        if (l != null && l.Key == key) return l.Column;
+        if (l != null && l.Key == key) return l;
         if (!_chunks.TryGetValue(key, out var c)) return null;
-        _last = new LastColumn(key, c);
+        _last = c;
         return c;
     }
 

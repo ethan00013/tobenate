@@ -12,8 +12,12 @@ public sealed class PlayerStatus
     public int GameMode { get; set; }
     public int DeathCount { get; set; }
 
-    /// <summary>active effects: name -> (amplifier, remaining ticks at the time it was sent).</summary>
-    public Dictionary<string, (int Amplifier, int Duration)> Effects { get; } = new();
+    /// <summary>active effects: name -> (amplifier, remaining ticks at the time it was sent (-1 = infinite), the tick it was sent).</summary>
+    public Dictionary<string, (int Amplifier, int Duration, long Since)> Effects { get; } = new();
+
+    /// <summary>ticks left of an effect now (counted down from when the server sent it); -1 = infinite.</summary>
+    public static int TicksLeft((int Amplifier, int Duration, long Since) e, long now) =>
+        e.Duration < 0 ? -1 : (int)Math.Max(0, e.Duration - (now - e.Since));
 
     public long GameTime { get; set; }
     /// <summary>overworld day clock ticks (0 sunrise, 6000 noon, 12000 sunset, 18000 midnight).</summary>

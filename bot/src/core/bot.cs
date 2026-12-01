@@ -54,6 +54,8 @@ public sealed class Bot
     public long TickCount { get; private set; }
 
     public PlayerStatus Status { get; } = new();
+    /// <summary>the registries this bot's server sent during configuration (enchantment, damage type, clock ids).</summary>
+    public Tobenate.Items.SyncedRegistries Registries { get; } = new();
     public SpawnProtection SpawnProtection { get; }
 
     /// <summary>may the bot break / place / right click this block? false inside spawn protection.</summary>
@@ -104,7 +106,7 @@ public sealed class Bot
         Hotbar = new Hotbar(this);
         Build = new BuildBlocks(this);
         Nav = new Pathing.Navigator(this, Hotbar);
-        string memDir = Path.Combine(AppContext.BaseDirectory, "memory");
+        string memDir = Util.StatePaths.Memory;
         Memory = new Ai.Memory.WorldMemory(Path.Combine(memDir, $"{config.Host}_{config.Port}_{config.Username}.json".Replace(':', '_')));
 
         _login = new LoginHandler(this);
@@ -123,11 +125,11 @@ public sealed class Bot
 
     // ------------------------------------------------------------------ lifecycle
 
-    /// <summary>connects, logs in and runs until disconnected. returns the disconnect reason.</summary>
-    public async Task<string> RunAsync()
+    /// <summary>connects, logs in and runs until disconnected. returns the disconnect reason. <paramref name="ct"/> cancels the connecting.</summary>
+    public async Task<string> RunAsync(CancellationToken ct = default)
     {
         Log.Info($"connecting to {Config.Host}:{Config.Port} as {Config.Username} (protocol {HandshakePackets.ProtocolVersion})");
-        _conn = await Connection.ConnectAsync(Config.Host, Config.Port);
+        _conn = await Connection.ConnectAsync(Config.Host, Config.Port, ct);
         _conn.PacketReceived += OnPacket;
         _conn.Closed += reason =>
         {
@@ -169,7 +171,7 @@ public sealed class Bot
         {
             try
             {
-                if (line.StartsWith('!')) Chat.OnMessage(new ChatMessage(ChatCommands.ConsoleSender, line, IsSystem: false));
+                if (line.StartsWith('!')) Chat.OnMessage(new ChatMessage(ChatCommands.ConsoleSender, line, IsSystem: false, IsConsole: true));
                 else Chat.Say(line);
             }
             catch (Exception e) { Log.Error($"console command \"{line}\" failed: {e.Message}"); }
@@ -183,6 +185,7 @@ public sealed class Bot
 
     private void OnPacket(InboundPacket p)
     {
+        Tobenate.Items.SyncedRegistries.Current = Registries;
         try
         {
             switch (State)
@@ -192,6 +195,13 @@ public sealed class Bot
                 case ProtocolState.Play:
                     // the server switches protocol state right after this packet: do it now, before the next one is read
                     if (p.Id == ClientboundPlay.StartConfiguration) State = ProtocolState.Configuration;
+                    // a chunk is decoded here, off the tick thread (pure data: the tick thread only puts it in the level).
+                    // a failure is left to the tick thread, which decodes it again and logs why
+                    else if (p.Id == ClientboundPlay.LevelChunkWithLight)
+                    {
+                        try { p = p with { Parsed = PlayHandler.ParseChunk(p.Reader()) }; }
+                        catch { /* see above */ }
+                    }
                     _playQueue.Enqueue(p);
                     break;
             }
@@ -221,6 +231,8 @@ public sealed class Bot
         Digger.Reset();
         Placer.Reset();
         Items.Reset();
+        Status.Effects.Clear();   // a new world: the server sends the effects again
+        Status.Dead = false;
         Loaded = false;
         Spawned = false;
         _ticksSinceSpawn = 0;
@@ -231,6 +243,7 @@ public sealed class Bot
 
     private void Tick()
     {
+        Tobenate.Items.SyncedRegistries.Current = Registries;
         TickCount++;
         try
         {
@@ -261,6 +274,7 @@ public sealed class Bot
                 try
                 {
                     Look.Tick();
+                    Physics.SetEffects(Status);
                     Physics.Tick(input);
                     Movement.SendChanges(EntityId, input);
                 }
@@ -311,7 +325,7 @@ public sealed class Bot
         }
     }
 
-    public void ScheduleRespawn(int ticks = 30) => _respawnTimer = ticks;
+    public void ScheduleRespawn(int ticks = Constants.RespawnDelayTicks) => _respawnTimer = ticks;
 
     /// <summary>sets a block in our copy of the world and keeps the block index in step.</summary>
     public void SetBlockLocal(int x, int y, int z, int state)
@@ -339,6 +353,7 @@ public sealed class Bot
     {
         Memory.Dimension = Ai.Memory.WorldMemory.ShortDim(dim);
         Nav.Stop();
+        Placer.Reset();   // unconfirmed blocks of the old dimension must not be put back at the same spots in this one
         DimensionChanged?.Invoke(dim);
     }
 }

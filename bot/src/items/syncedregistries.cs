@@ -3,28 +3,31 @@ namespace Tobenate.Items;
 /// <summary>
 /// the data driven registries the server sends during configuration (ClientboundRegistryDataPacket), in network id
 /// order: enchantments, world clocks, damage types, trim materials... things that are not static game data.
+/// one per bot (bots on different servers or data packs get different ids); the static helpers use the registries of
+/// the bot whose thread is running (<see cref="Current"/>, set by the bot on its network and tick threads).
 /// </summary>
-public static class SyncedRegistries
+public sealed class SyncedRegistries
 {
-    private static readonly Dictionary<string, List<string>> Entries = new();
-    private static readonly object Lock = new();
+    private readonly Dictionary<string, List<string>> _entries = new();
+    private readonly object _lock = new();
 
-    public static void Set(string registry, List<string> names)
+    /// <summary>the registries of the bot this thread belongs to (null on threads of no bot).</summary>
+    [ThreadStatic] private static SyncedRegistries? _current;
+    public static SyncedRegistries? Current { get => _current; set => _current = value; }
+
+    public void SetEntries(string registry, List<string> names)
     {
-        lock (Lock) Entries[Strip(registry)] = names;
+        lock (_lock) _entries[Strip(registry)] = names;
     }
 
-    public static string Name(string registry, int id)
+    public string NameOf(string registry, int id)
     {
-        lock (Lock)
-            return Entries.TryGetValue(registry, out var l) && (uint)id < (uint)l.Count ? l[id] : $"{registry}#{id}";
+        lock (_lock)
+            return _entries.TryGetValue(registry, out var l) && (uint)id < (uint)l.Count ? l[id] : $"{registry}#{id}";
     }
 
-    public static int Id(string registry, string name)
-    {
-        lock (Lock)
-            return Entries.TryGetValue(registry, out var l) ? l.IndexOf(name) : -1;
-    }
+    /// <summary>a registry entry's name by network id, from this thread's bot (registry#id when unknown).</summary>
+    public static string Name(string registry, int id) => _current?.NameOf(registry, id) ?? $"{registry}#{id}";
 
     public static string Strip(string id) => id.StartsWith("minecraft:") ? id[10..] : id;
 }

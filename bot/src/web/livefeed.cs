@@ -15,7 +15,7 @@ public sealed class LiveFeed
     private long _listeningUntil;
 
     public string Line => _line;
-    public void Listening() => Interlocked.Exchange(ref _listeningUntil, Environment.TickCount64 + 3000);
+    public void Listening() => Interlocked.Exchange(ref _listeningUntil, Environment.TickCount64 + Constants.WebLiveListenMs);
 
     public void Capture(Core.Bot bot)
     {

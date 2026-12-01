@@ -16,7 +16,7 @@ public sealed class BlockView
 {
     private volatile string _json = "{\"ready\":false,\"v\":0}";
     private volatile int _version;
-    private long _wantedUntil, _lastBuild = -1;
+    private long _wantedUntil, _lastBuild = -1;   // (_wantedUntil: written by the web thread, read by the tick thread)
     private ushort[]? _lastCells;
     private byte[]? _lastLight;
     private int[] _lastOrigin = new int[3];
@@ -24,13 +24,13 @@ public sealed class BlockView
     /// <summary>the latest box, or a short "same" when the page already has this version.</summary>
     public string Json(int have)
     {
-        _wantedUntil = Environment.TickCount64 + 5000;
+        Interlocked.Exchange(ref _wantedUntil, Environment.TickCount64 + Constants.WebBlocksWatchMs);
         return have == _version && have != 0 ? "{\"same\":true,\"v\":" + have + "}" : _json;
     }
 
     public void Capture(Core.Bot bot)
     {
-        if (Environment.TickCount64 > _wantedUntil) return;
+        if (Environment.TickCount64 > Interlocked.Read(ref _wantedUntil)) return;
         if (_lastBuild >= 0 && bot.TickCount >= _lastBuild && bot.TickCount - _lastBuild < Constants.WebBlocksInterval) return;
         _lastBuild = bot.TickCount;
         try { Build(bot); }

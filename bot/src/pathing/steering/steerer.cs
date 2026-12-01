@@ -97,6 +97,8 @@ public sealed class Steerer
 
     // ------------------------------------------------------------------ scores (each 0..1)
 
+    private static readonly double[] CorridorProbes = { 0.75, 1.5 };
+
     /// <summary>1 when the point a block or two out along the heading is on the path, 0 a block or more off it.</summary>
     private static double CorridorScore(IReadOnlyList<Vec3>? path, Vec3 from, double yawDeg)
     {
@@ -104,7 +106,7 @@ public sealed class Steerer
         double yaw = yawDeg * Math.PI / 180.0;
         double fx = -Math.Sin(yaw), fz = Math.Cos(yaw);
         double worst = 0;
-        foreach (double d in new[] { 0.75, 1.5 })
+        foreach (double d in CorridorProbes)
         {
             double px = from.X + fx * d, pz = from.Z + fz * d;
             worst = Math.Max(worst, DistToPolyline(path, from, px, pz));

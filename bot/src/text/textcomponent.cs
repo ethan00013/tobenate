@@ -59,6 +59,9 @@ public static class TextComponent
         }
         else if (c.TryGetValue("selector", out var sel)) Append(sb, sel);
         else if (c.TryGetValue("keybind", out var kb)) Append(sb, kb);
+        // ListTag's wrapper: the elements of a list that mixes types (strings among compounds in "extra" or "with")
+        // are each wrapped as { "": value }
+        else if (c.TryGetValue("", out var wrapped)) Append(sb, wrapped);
 
         if (c.TryGetValue("extra", out var extra)) Append(sb, extra);
     }
