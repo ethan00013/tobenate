@@ -14,7 +14,8 @@ public sealed class PortalTask : BotTask
 {
     private BlockPos _origin;
     private int _phase;
-    private int _lightTries, _waitTicks, _enterTicks, _moves, _ceilingDigs;
+    private int _lightTries, _waitTicks, _moves, _holdFails;
+    private string? _buildFail;
 
     private int FrameObsidian(Brain brain)
     {
@@ -75,17 +76,32 @@ public sealed class PortalTask : BotTask
 
     protected override TaskStatus OnChildDone(Brain brain, BotTask child, TaskStatus status)
     {
-        // a ceiling block we could not dig is not worth giving up the portal for; the entry timeout still applies
-        if (child is MineBlockTask && _phase >= 4) return TaskStatus.Running;
+        if (child is EnterPortalTask && status == TaskStatus.Failed)
+        {
+            // our own frame gone out (a ghast, a creeper): light it again. anything else (somebody's portal we cannot
+            // get into) is the failure
+            if (_phase == 4 && !PortalLit(brain)) { _phase = 3; _lightTries = 0; return TaskStatus.Running; }
+            return Fail(child.FailReason);
+        }
         return base.OnChildDone(brain, child, status);
     }
 
     private BlockPos At(int i, int j) => _origin.Offset(i, j, 0);
 
-    private IEnumerable<BlockPos> Region()
+    private BlockPos[] _region = Array.Empty<BlockPos>();
+    private HashSet<BlockPos> _regionSet = new();
+
+    /// <summary>the 4 x 5 cells of the frame and its inside (worked out once the origin is set).</summary>
+    private BlockPos[] Region() => _region;
+
+    private void SetOrigin(BlockPos origin)
     {
+        _origin = origin;
+        var cells = new List<BlockPos>();
         for (int i = 0; i < 4; i++)
-            for (int j = 0; j < 5; j++) yield return At(i, j);
+            for (int j = 0; j < 5; j++) cells.Add(At(i, j));
+        _region = cells.ToArray();
+        _regionSet = new HashSet<BlockPos>(_region);
     }
 
     private bool PortalLit(Brain brain)
@@ -106,14 +122,14 @@ public sealed class PortalTask : BotTask
         {
             case 0:
             {
-                // an existing portal we built or found?
+                // an existing portal we built or found? (any size or facing: a teammate's, a relit ruined portal. the
+                // entering task finds its bottom and which way it faces; this one's frame layout is only for our builds)
                 var known = bot.Blocks.FindNearest(new[] { "nether_portal" }, bot.Body.Pos, 96, 1, loadedOnly: true);
                 if (known.Count > 0)
                 {
-                    _origin = known[0].Offset(-1, -1, 0);
-                    _sited = true;
-                    _phase = 4;
+                    _phase = 5;
                     SharePortal(brain);
+                    Run(new EnterPortalTask(known[0]));
                     return TaskStatus.Running;
                 }
                 // a frame we started earlier: carry on with it
@@ -125,13 +141,16 @@ public sealed class PortalTask : BotTask
                         Run(new GoToTask(new GoalNear(wp.Pos.Offset(1, 0, 2), 3), "my portal", timeoutTicks: 20 * 600));
                         return TaskStatus.Running;
                     }
-                    _origin = wp.Pos;
+                    SetOrigin(wp.Pos);
                     foreach (var (i, j, obs) in Frame)
                         if (obs) bot.Memory.Remember("portal_frame", At(i, j), ours: true);
                     int inFrame = FrameObsidian(brain);
                     if (inFrame > 0)
                     {
                         if (inFrame + inv.Count("obsidian") < 10) return Fail($"need {10 - inFrame - inv.Count("obsidian")} more obsidian for the frame");
+                        // (the same things a new frame needs: without them the build spun on until the watchdog came)
+                        if (!inv.Has("flint_and_steel")) return Fail("need flint and steel");
+                        if (!brain.Knowledge.HasThrowaway(2)) return Fail("need a few cobblestone for the frame corners");
                         _sited = true;
                         _phase = 1;
                         return TaskStatus.Running;
@@ -142,7 +161,7 @@ public sealed class PortalTask : BotTask
                 if (!brain.Knowledge.HasThrowaway(6)) return Fail("need a few cobblestone for the frame corners");
                 var site = ChooseSite(brain);
                 if (site == null) return Fail("no room for a portal here");
-                _origin = site.Value;
+                SetOrigin(site.Value);
                 _sited = true;
                 bot.Memory.SetWaypoint("portal", _origin, bot.Status.GameTime);
                 foreach (var (i, j, obs) in Frame)
@@ -172,7 +191,7 @@ public sealed class PortalTask : BotTask
                 {
                     var f = At(i, -1);
                     if (new PathContext(bot).Standable(f.X, f.Y, f.Z)) continue;
-                    if (!PlaceBlock(brain, f, obsidian: false, ref input)) return TaskStatus.Running;
+                    if (!PlaceBlock(brain, f, obsidian: false, ref input)) return _buildFail != null ? Fail(_buildFail) : TaskStatus.Running;
                 }
                 _phase = 2;
                 return TaskStatus.Running;
@@ -189,7 +208,7 @@ public sealed class PortalTask : BotTask
                         Run(new MineBlockTask(p, collect: false));   // wrong block in a frame spot
                         return TaskStatus.Running;
                     }
-                    if (!PlaceBlock(brain, p, obs, ref input)) return TaskStatus.Running;
+                    if (!PlaceBlock(brain, p, obs, ref input) && _buildFail != null) return Fail(_buildFail);
                     return TaskStatus.Running;   // one block per tick round
                 }
                 _phase = 3;
@@ -200,6 +219,7 @@ public sealed class PortalTask : BotTask
                 if (PortalLit(brain)) { _phase = 4;
                     SharePortal(brain); brain.Say("portal is lit!"); return TaskStatus.Running; }
                 if (_waitTicks > 0) { _waitTicks--; return TaskStatus.Running; }
+                if (!inv.Has("flint_and_steel")) return Fail("need flint and steel");   // (not "does not light" after 7 empty tries)
                 if (++_lightTries > 6) return Fail("the portal does not light");
                 var bottom = At(1, 0);
                 if (Math.Sqrt(bottom.DistSqr(bot.Body.EyePosition)) > 4.0)
@@ -212,44 +232,18 @@ public sealed class PortalTask : BotTask
                 _waitTicks = 20;
                 return TaskStatus.Running;
             }
-            default:
+            case 4:
             {
-                var inside = At(1, 1);
-                if (brain.Feet != inside)
-                {
-                    // the pathfinder keeps out of portal blocks; walk in from the front like a player
-                    var front = _origin.Offset(1, 0, 2);
-                    var back = _origin.Offset(1, 0, -2);
-                    var body = bot.Body;
-                    bool inFront = Math.Abs(body.Pos.X - (inside.X + 0.5)) < 1.2 && Math.Abs(body.Pos.Z - (inside.Z + 0.5)) < 2.6;
-                    if (!inFront)
-                    {
-                        var ctx = new PathContext(bot);
-                        var stand = Moves.CanStandAt(ctx, front.X, front.Y, front.Z) ? front : back;
-                        Run(new GoToTask(new GoalNear(stand, 0.8), "in front of the portal", new NavOptions { Avoid = Region() }));
-                        return TaskStatus.Running;
-                    }
-                    // the frame's bottom row is a step up: in a low cave the ceiling above us stops the jump
-                    var ceiling = brain.Feet.Offset(0, 2, 0);
-                    int cst = bot.Level.GetState(ceiling.X, ceiling.Y, ceiling.Z);
-                    if (body.HorizontalCollision && BlockRegistry.Instance.Shape(cst).Length > 0 && !Region().Contains(ceiling)
-                        && !GameData.BlockOfState(cst).Unbreakable && _ceilingDigs++ < 4)
-                    {
-                        Run(new MineBlockTask(ceiling, collect: false));
-                        return TaskStatus.Running;
-                    }
-                    var target = new Util.Vec3(inside.X + 0.5, inside.Y, inside.Z + 0.5);
-                    float yaw = Util.Mth.YawTo(target.X - body.Pos.X, target.Z - body.Pos.Z);
-                    bot.Look.LookAtAngles(yaw, 10f);
-                    input = input with { Forward = Math.Abs(Util.Mth.WrapDegrees(yaw - body.YRot)) < 35f, Jump = body.HorizontalCollision && body.OnGround };
-                    if (++_enterTicks > 400) { _enterTicks = 0; return Fail("could not step into the portal"); }
-                    return TaskStatus.Running;
-                }
-                // stand still inside; the server moves us after a few seconds
-                if (Age % 100 == 0) brain.Say("going to the nether...", important: false);
+                // our own portal, lit: in like any other (the entering task walks in from the front, digs a low ceiling,
+                // and gives up if the server never moves us)
                 if (!PortalLit(brain)) { _phase = 3; return TaskStatus.Running; }
+                brain.Say("going to the nether...", important: false);
+                Run(new EnterPortalTask(At(1, 1)));
                 return TaskStatus.Running;
             }
+            default:
+                // an existing portal: the entering task ended without taking us through
+                return Fail("could not go through the portal");
         }
     }
 
@@ -257,16 +251,23 @@ public sealed class PortalTask : BotTask
     {
         var bot = brain.Bot;
         double reach = Math.Sqrt(p.DistSqr(bot.Body.EyePosition));
-        if (reach > 4.2 || Region().Contains(brain.Feet) || Region().Contains(brain.Feet.Above))
+        if (reach > 4.2 || _regionSet.Contains(brain.Feet) || _regionSet.Contains(brain.Feet.Above))
         {
-            // any spot in reach of this block outside the frame (the top row may need a step up or a small pillar)
-            if (++_moves > 8) { _moves = 0; return false; }
-            Run(new GoToTask(new GoalReachOutside(p, 3.6, Region().ToHashSet()), "next to the portal frame", new NavOptions { Avoid = Region() }, 20 * 60));
+            // any spot in reach of this block outside the frame (the top row may need a step up or a small pillar).
+            // eight walks in a row that do not get there: give up (it used to start counting again, for ever)
+            if (++_moves > 8) { _buildFail = "cannot get next to the portal frame at " + p; return false; }
+            Run(new GoToTask(new GoalReachOutside(p, 3.6, _regionSet), "next to the portal frame", new NavOptions { Avoid = Region() }, 20 * 60));
             return false;
         }
         _moves = 0;
         bool held = obsidian ? bot.Hotbar.HoldItem("obsidian") : bot.Hotbar.HoldThrowaway();
-        if (!held) return false;
+        if (!held)
+        {
+            // (a hotbar swap takes a few ticks; two seconds of nothing to hold is nothing to build with)
+            if (++_holdFails > 40) _buildFail = obsidian ? "no obsidian left for the frame" : "no blocks left for the frame corners";
+            return false;
+        }
+        _holdFails = 0;
         var r = bot.Placer.Place(p, bot.Inventory.Inv.Selected);
         if (r is PlaceResult.NoSupport or PlaceResult.Blocked or PlaceResult.Protected)
         {

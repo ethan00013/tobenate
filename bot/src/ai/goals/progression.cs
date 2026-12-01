@@ -173,11 +173,10 @@ public sealed class Upkeep
         // raw meat in the bag and a furnace (or the stone for one): cook it, it is worth twice as much
         // (only with the fuel for it in the bag: a cook chore without fuel became a smelt that failed, then a hunt for
         // more raw meat, then four minutes exploring for sheep, run 6)
-        if (food < FoodGoal && !bot.Level.DimensionName.EndsWith("the_nether") && Allowed(brain, "cook") && Knowledge.Cookable.Any(c => inv.Count(c.Key) >= 4) &&
-            (Furnaces.FindFree(brain) != null || inv.Has("furnace") || inv.Count("cobblestone") + inv.Count("cobbled_deepslate") >= 8)
-            && Knowledge.FuelOnHand(inv.Summary()) >= Knowledge.Cookable.Where(c => inv.Count(c.Key) >= 4).Select(c => inv.Count(c.Key)).First())
+        if (food < FoodGoal && !bot.Level.DimensionName.EndsWith("the_nether") && Allowed(brain, "cook")
+            && Knowledge.Cookable.FirstOrDefault(c => inv.Count(c.Key) >= 4) is { Key: not null } rc && Furnaces.CanCook(brain, inv.Count(rc.Key)))
         {
-            var (raw, cooked) = Knowledge.Cookable.First(c => inv.Count(c.Key) >= 4);
+            var (raw, cooked) = rc;
             return Give("cook", "cooking " + raw.Replace('_', ' '), new ObtainTask(cooked, inv.Count(cooked) + inv.Count(raw)));
         }
 

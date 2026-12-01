@@ -297,7 +297,9 @@ public sealed class StrongholdTask : BotTask
         if (Math.Abs(cross) < 0.004) return null;   // < ~0.25 degrees apart
         double qx = b.From.X - a.From.X, qz = b.From.Z - a.From.Z;
         double t = (qx * b.Dir.Z - qz * b.Dir.X) / cross;
-        if (t < 0 || t > 20000) return null;
+        double u = (qx * a.Dir.Z - qz * a.Dir.X) / cross;   // (how far along the second bearing)
+        // in front of both throws: a crossing behind either eye's flight is a misread, not the stronghold
+        if (t < 0 || u < 0 || t > 20000) return null;
         return new Vec3(a.From.X + a.Dir.X * t, 30, a.From.Z + a.Dir.Z * t);
     }
 

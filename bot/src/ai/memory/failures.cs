@@ -28,6 +28,15 @@ public sealed class Failures
     /// <summary>changes whenever something is banned or cleared (lets caches built on the bans know they are stale).</summary>
     public int Version { get; private set; }
 
+    /// <summary>changes only when a block ban is added or cleared (the planner's cached block searches filter on those alone).</summary>
+    public int BlockVersion { get; private set; }
+
+    private void Changed(string key)
+    {
+        Version++;
+        if (key.StartsWith("block:", StringComparison.Ordinal)) BlockVersion++;
+    }
+
     /// <summary>notes a failure; bans the key for <paramref name="banTicks"/>, doubled for every earlier failure still remembered.</summary>
     public void Note(string key, string why, long banTicks = Constants.FailureBanTicks)
     {
@@ -40,7 +49,7 @@ public sealed class Failures
         e.Why = why;
         long ban = Math.Min(Constants.FailureMaxBanTicks, banTicks << Math.Min(10, e.Count - 1));
         e.Until = Math.Max(e.Until, now + ban);
-        Version++;
+        Changed(key);
         if (_entries.Count > 4096) Prune(now);
     }
 
@@ -100,7 +109,7 @@ public sealed class Failures
     /// <summary>it worked after all: forget its failures.</summary>
     public void Clear(string key)
     {
-        if (_entries.Remove(key)) Version++;
+        if (_entries.Remove(key)) Changed(key);
     }
 
     /// <summary>everything is forgotten (a new world, a respawn far away).</summary>
@@ -108,6 +117,7 @@ public sealed class Failures
     {
         _entries.Clear();
         Version++;
+        BlockVersion++;
     }
 
     private void Prune(long now)

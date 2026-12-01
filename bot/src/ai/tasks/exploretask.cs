@@ -50,7 +50,7 @@ public sealed class ExploreTask : BotTask
         }
         if (ore)
         {
-            int level = Knowledge.OreLevel(_looking[0].Replace("deepslate_", ""));
+            int level = Knowledge.OreLevel(_looking[0].Replace("deepslate_", ""), bot.Level.DimensionName);   // (the nether: never under its floor or in its lava sea)
             // (up to the ore level only through rock: under open sky "going to y 16" from y -60 was a 76 block pillar
             // into the air, and the fall off it killed the bot. out in the open below the level, mine where we are)
             bool openSky = bot.Level.SkyLight(Mth.Floor(pos.X), Mth.Floor(pos.Y + 1.6), Mth.Floor(pos.Z)) >= 14;

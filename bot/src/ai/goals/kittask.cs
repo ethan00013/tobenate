@@ -111,7 +111,7 @@ public sealed class KitTask : BotTask
         {
             int needIron = missing.Sum(r => Progression.IronCost(r.Item) * Math.Max(1, r.Count - Progression.Have(brain, r.Item))) + 2;
             int haveIron = inv.Count("iron_ingot"), haveRaw = inv.Count("raw_iron");
-            int pending = bot.Memory.BlocksOf("furnace").Where(f => f.SmeltingCount > 0 && f.SmeltingOutput == "iron_ingot").Sum(f => f.SmeltingCount);
+            int pending = bot.Memory.PendingSmelt("iron_ingot", bot.Body.Pos, ObtainTask.FurnaceJobRadius);   // (not a furnace at a base left far behind)
             if (haveIron < cost && FromStash(brain, "iron_ingot", needIron) is { } fetchIron)
             {
                 Set(brain, "iron from the stash");

@@ -38,6 +38,19 @@ public static class Furnaces
     public static BlockPos? FindFree(Brain brain, double range = Constants.FurnaceRadius) =>
         Workstations.FreeFurnace(brain.Bot, brain.Bot.Body.Pos, range);
 
+    /// <summary>the 8 cobblestone (or cobbled deepslate) a furnace is made of, in the bag.</summary>
+    public static bool HasStoneForOne(PlayerInventory inv) => inv.Count("cobblestone") + inv.Count("cobbled_deepslate") >= 8;
+
+    /// <summary>
+    /// raw food can be cooked here and now: a free furnace near (or one in the bag, or the stone for one) and enough
+    /// fuel in the bag for <paramref name="items"/> (a cook without fuel became a smelt plan, a hunt, a long search).
+    /// </summary>
+    public static bool CanCook(Brain brain, int items)
+    {
+        var inv = brain.Bot.Inventory.Inv;
+        return (FindFree(brain) != null || inv.Has("furnace") || HasStoneForOne(inv)) && Knowledge.FuelOnHand(inv.Summary()) >= items;
+    }
+
     /// <summary>fuel item to use: coal / charcoal first, a lava bucket for a big batch, then the wood we carry most of.</summary>
     public static string? PickFuel(PlayerInventory inv, int itemsToSmelt) => PickFuel(inv.Count, itemsToSmelt);
 
@@ -65,8 +78,9 @@ public sealed class LoadFurnaceTask : BotTask
     private BlockPos? _furnace;
     private int _phase;
     private string _input = "";
-    private int _loaded;
+    private int _loaded, _opens;
     private string _loadError = "";
+    private PlaceUtilityTask? _placing;
 
     public LoadFurnaceTask(Recipe recipe, int count)
     {
@@ -90,20 +104,22 @@ public sealed class LoadFurnaceTask : BotTask
                 if (_furnace == null)
                 {
                     if (!inv.Inv.Has("furnace")) return Fail("no furnace");
-                    Run(new PlaceUtilityTask("furnace"));
+                    _placing = new PlaceUtilityTask("furnace");
+                    Run(_placing);
                     _phase = 1;
                     return TaskStatus.Running;
                 }
                 _phase = 2;
                 return TaskStatus.Running;
             case 1:
-                _furnace = Furnaces.FindFree(brain, 8);
+                // the one just put down (another free one close by will do too)
+                _furnace = _placing?.Placed ?? Furnaces.FindFree(brain, 8);
                 if (_furnace == null) return Fail("placed furnace not found");
                 _phase = 2;
                 return TaskStatus.Running;
             case 2:
-                if (inv.Open is { IsFurnace: true, ContentsReceived: true }) { _phase = 3; return TaskStatus.Running; }
-                Run(new OpenBlockTask(_furnace!.Value, m => m == "furnace"));
+                if (EnsureOpen(brain, _furnace!.Value, m => m == "furnace", o => o.IsFurnace, ref _opens) is { } opening) return opening;
+                _phase = 3;
                 return TaskStatus.Running;
             case 3:
             {
@@ -208,10 +224,13 @@ public sealed class LoadFurnaceTask : BotTask
 public sealed class CollectFurnaceTask : BotTask
 {
     private readonly BlockPos _furnace;
-    private int _phase;
+    private int _phase, _opens, _roomTries;
 
     public CollectFurnaceTask(BlockPos furnace) => _furnace = furnace;
     public override string Name => "collecting from the furnace";
+    public BlockPos Furnace => _furnace;
+    /// <summary>failed because the furnace could not be got to or opened (not because the bag was full).</summary>
+    public bool Unreachable { get; private set; }
 
     protected override TaskStatus Update(Brain brain, ref PlayerInput input)
     {
@@ -221,19 +240,34 @@ public sealed class CollectFurnaceTask : BotTask
         if (Tobenate.Data.GameData.BlockName(bot.Level.GetState(_furnace.X, _furnace.Y, _furnace.Z)) != "furnace" && bot.Level.HasChunk(_furnace.X, _furnace.Z))
         {
             bot.Memory.Forget(_furnace);
+            Unreachable = true;
             return Fail("furnace at " + _furnace + " is gone");
         }
         switch (_phase)
         {
             case 0:
-                if (inv.Open is { IsFurnace: true, ContentsReceived: true }) { _phase = 1; return TaskStatus.Running; }
-                Run(new OpenBlockTask(_furnace, m => m == "furnace"));
+                if (EnsureOpen(brain, _furnace, m => m == "furnace", o => o.IsFurnace, ref _opens) is { } opening)
+                {
+                    if (opening == TaskStatus.Failed) Unreachable = true;
+                    return opening;
+                }
+                _phase = 1;
                 return TaskStatus.Running;
             case 1:
             {
                 if (inv.Busy) return TaskStatus.Running;
                 var open = inv.Open;
                 if (open == null) { _phase = 0; return TaskStatus.Running; }
+                // what it made needs room in the bag (a quick move with a full bag leaves it in, and the job was written
+                // off as collected): throw some junk out first, with the screen closed
+                if (!open.Slots[2].IsEmpty && inv.Inv.RoomFor(open.Slots[2].Name) <= 0 && _roomTries < 3)
+                {
+                    _roomTries++;
+                    inv.CloseContainer();
+                    brain.Bag.MakeRoom(force: true);
+                    _phase = 0;
+                    return TaskStatus.Running;
+                }
                 var steps = new List<InvStep>();
                 if (!open.Slots[2].IsEmpty) steps.Add(new ClickStep(2, 0, ClickMode.QuickMove));
                 if (open.Slots[1].Is("bucket")) steps.Add(new ClickStep(1, 0, ClickMode.QuickMove));   // left by a lava bucket
@@ -247,20 +281,42 @@ public sealed class CollectFurnaceTask : BotTask
                     brain.Debug($"furnace at {_furnace} ran out of fuel with {open.Slots[0]} left; taking it back");
                     inputLeft = false;
                 }
-                // still cooking: take what is done and leave the rest
-                if (mem != null)
-                {
-                    mem.SmeltingCount = inputLeft ? open.Slots[0].Count : 0;
-                    mem.SmeltStartedGameTime = bot.Status.GameTime;
-                }
+                // still cooking: take what is done and leave the rest (the job is written down once the clicks are done,
+                // from what is really left in it)
                 inv.Run("collect furnace", steps);
                 _phase = 2;
                 return TaskStatus.Running;
             }
             default:
+            {
                 if (inv.Busy) return TaskStatus.Running;
+                var open = inv.Open;
+                bool failed = inv.LastScriptFailed;
+                int inputLeft = 0, outputLeft = 0;
+                if (open != null && open.IsFurnace)
+                {
+                    // (input of a furnace out of fuel was taken back above; if it could not be, the next visit tries again)
+                    inputLeft = open.Slots[0].IsEmpty ? 0 : open.Slots[0].Count;
+                    outputLeft = open.Slots[2].IsEmpty ? 0 : open.Slots[2].Count;
+                }
+                if (mem != null)
+                {
+                    int cook = Math.Max(1, mem.CookTicksEach);
+                    mem.SmeltingCount = inputLeft + outputLeft;
+                    // what is done and still in it is ready now, the rest after its cook time
+                    mem.SmeltStartedGameTime = bot.Status.GameTime - (long)outputLeft * cook;
+                    bot.Memory.Touch();
+                }
                 inv.CloseContainer();
+                if (failed || outputLeft > 0) return Fail("no room in the bag for what the furnace made" + (failed ? $" ({inv.LastError})" : ""));
                 return TaskStatus.Done;
+            }
         }
+    }
+
+    protected override TaskStatus OnChildDone(Brain brain, BotTask child, TaskStatus status)
+    {
+        if (status == TaskStatus.Failed && child is OpenBlockTask) Unreachable = true;
+        return base.OnChildDone(brain, child, status);
     }
 }

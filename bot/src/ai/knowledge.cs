@@ -163,15 +163,33 @@ public sealed class Knowledge
     public bool IsJunk(string item) => Constants.Junk.Contains(item);
 
     /// <summary>the stack to throw out when the inventory is full (most surplus clutter first).</summary>
-    public int PickDropSlot(ISet<string> keep)
+    public int PickDropSlot(ISet<string> keep) => PickDropSlot(keep.Contains, Inv.Summary());
+
+    /// <summary>
+    /// <see cref="PickDropSlot(ISet{string})"/> keeping one item: what the pick up checks ask for every item lying about,
+    /// every tick, when the bag is full (the bag's totals are worked out once a tick for it).
+    /// </summary>
+    public int PickDropSlot(string keep)
+    {
+        if (_totals == null || _totalsTick != _bot.TickCount)
+        {
+            _totals = Inv.Summary();
+            _totalsTick = _bot.TickCount;
+        }
+        return PickDropSlot(n => n == keep, _totals);
+    }
+
+    private Dictionary<string, int>? _totals;
+    private long _totalsTick = -1;
+
+    private int PickDropSlot(Func<string, bool> keep, Dictionary<string, int> totals)
     {
         int best = -1;
         double bestScore = 0;
-        var totals = Inv.Summary();
         foreach (int s in Inv.StorageSlots())
         {
             var st = Inv[s];
-            if (st.IsEmpty || keep.Contains(st.Name) || s == PlayerInventory.Offhand) continue;
+            if (st.IsEmpty || keep(st.Name) || s == PlayerInventory.Offhand) continue;
             if (Constants.NeverDrop.Contains(st.Name) && !st.WornOut) continue;
             double score = 0;
             if (Constants.Junk.Contains(st.Name) || st.WornOut) score = 1000;
@@ -213,8 +231,44 @@ public sealed class Knowledge
     public static bool IsNatural(string block) =>
         Constants.NaturalBlocks.Contains(block) || NaturalTags.Any(t => GameData.Tags.BlockHas(t, block));
 
-    /// <summary>the y level to look for an ore (or obsidian / lava) at when none is known.</summary>
+    /// <summary>the y level to look for an ore (or obsidian / lava) at when none is known (overworld levels).</summary>
     public static int OreLevel(string ore) => Constants.OreLevels.GetValueOrDefault(ore.Replace("deepslate_", ""), Constants.DefaultOreLevel);
+
+    /// <summary>
+    /// the y level to look for it at in <paramref name="dim"/>. the nether has no deep ore layers: its floor is at 0
+    /// and below its lava sea (31) it is lava, so ancient debris is dug for at 15 inside the netherrack and the rest
+    /// (quartz, nether gold, lava, obsidian) at 40, above the sea. the end has no ores at all.
+    /// </summary>
+    public static int OreLevel(string ore, string dim)
+    {
+        if (dim.EndsWith("the_nether")) return ore == "ancient_debris" ? 15 : 40;
+        if (dim.EndsWith("the_end")) return 60;
+        return OreLevel(ore);
+    }
+
+    /// <summary>blocks that only generate in the nether (on top of #base_stone_nether).</summary>
+    private static readonly HashSet<string> NetherOnly = new()
+    {
+        "nether_quartz_ore", "nether_gold_ore", "ancient_debris", "glowstone", "soul_sand", "soul_soil", "crimson_nylium",
+        "warped_nylium", "crimson_stem", "warped_stem", "nether_wart_block", "warped_wart_block", "shroomlight", "nether_bricks",
+    };
+
+    /// <summary>blocks of the overworld that the nether has too.</summary>
+    private static readonly HashSet<string> AlsoInNether = new() { "gravel", "lava", "magma_block", "obsidian", "crying_obsidian", "bone_block" };
+
+    private static readonly HashSet<string> EndBlocks = new() { "end_stone", "chorus_plant", "chorus_flower", "obsidian" };
+
+    /// <summary>
+    /// may this block generate in <paramref name="dim"/>? what exploring for an unseen block hinges on: there is no
+    /// stone or iron to find in the nether, no quartz in the overworld, only end stone in the end.
+    /// </summary>
+    public static bool NaturalIn(string block, string dim)
+    {
+        bool nether = NetherOnly.Contains(block) || GameData.Tags.BlockHas("base_stone_nether", block);
+        if (dim.EndsWith("the_nether")) return nether || AlsoInNether.Contains(block);
+        if (dim.EndsWith("the_end")) return EndBlocks.Contains(block);
+        return !nether && !EndBlocks.Contains(block) || block == "obsidian";
+    }
 
     public bool HasThrowaway(int n = 1) => _bot.Build.Count() >= n;
     public int ThrowawayCount => _bot.Build.Count();

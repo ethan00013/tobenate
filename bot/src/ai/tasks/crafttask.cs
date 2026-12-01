@@ -13,9 +13,10 @@ public sealed class CraftTask : BotTask
     private readonly Recipe _recipe;
     private readonly int _times;
     private int _phase;
-    private int _before;
+    private int _before, _opens, _craftedAt;
     private BlockPos? _table;
     private bool _placedTable;
+    private PlaceUtilityTask? _placing;
 
     public CraftTask(Recipe recipe, int times)
     {
@@ -41,7 +42,7 @@ public sealed class CraftTask : BotTask
                 // so a table recipe with a full bag never finished)
                 if (inv.Inv.EmptySlotCount() == 0 && inv.Inv.RoomFor(_recipe.Result) < _recipe.Count * _times)
                 {
-                    if (Age > 20 * 30) return Fail("inventory full, cannot craft");
+                    if (OwnTicks > 20 * 30) return Fail("inventory full, cannot craft");   // (own ticks: a long table placement is not time spent trying)
                     if (inv.Open != null) inv.CloseContainer();
                     else if (!inv.Busy) brain.Bag.MakeRoom(force: true);
                     return TaskStatus.Running;
@@ -56,8 +57,8 @@ public sealed class CraftTask : BotTask
                 if (_table == null)
                 {
                     if (!inv.Inv.Has("crafting_table")) return Fail("no crafting table");
-                    var place = new PlaceUtilityTask("crafting_table");
-                    Run(place);
+                    _placing = new PlaceUtilityTask("crafting_table");
+                    Run(_placing);
                     _placedTable = true;
                     _phase = 1;
                     return TaskStatus.Running;
@@ -65,18 +66,15 @@ public sealed class CraftTask : BotTask
                 _phase = 2;
                 return TaskStatus.Running;
             case 1:
-                _table = NearbyTable(brain, 8);
+                // the table just put down (it is the one picked back up afterwards), else any close by
+                _table = _placing?.Placed ?? NearbyTable(brain, 8);
                 if (_table == null) return Fail("table vanished");
                 _phase = 2;
                 return TaskStatus.Running;
             case 2:
-                if (inv.Open is { IsCraftingTable: true, ContentsReceived: true })
-                {
-                    bot.Memory.Remember("crafting_table", _table!.Value, ours: false);
-                    _phase = 3;
-                    return TaskStatus.Running;
-                }
-                Run(new OpenBlockTask(_table!.Value, m => m == "crafting"));
+                if (EnsureOpen(brain, _table!.Value, m => m == "crafting", o => o.IsCraftingTable, ref _opens) is { } opening) return opening;
+                bot.Memory.Remember("crafting_table", _table!.Value, ours: false);
+                _phase = 3;
                 return TaskStatus.Running;
             case 3:
                 if (inv.Busy) return TaskStatus.Running;
@@ -84,7 +82,7 @@ public sealed class CraftTask : BotTask
                 // (an empty slot is not needed when the result merges into a stack we already hold: sticks, planks, arrows)
                 if (inv.Inv.EmptySlotCount() == 0 && inv.Inv.RoomFor(_recipe.Result) < _recipe.Count * _times)
                 {
-                    if (Age > 20 * 30) return Fail("inventory full, cannot craft");
+                    if (OwnTicks > 20 * 30) return Fail("inventory full, cannot craft");   // (own ticks: a long table placement is not time spent trying)
                     brain.Bag.MakeRoom(force: true);
                     return TaskStatus.Running;
                 }
@@ -99,13 +97,16 @@ public sealed class CraftTask : BotTask
                     return Fail("crafting failed: " + inv.LastError);
                 }
                 _phase = 5;
+                _craftedAt = OwnTicks;
                 return TaskStatus.Running;
             case 6:
                 return TaskStatus.Done;
             default:
                 if (inv.Open != null) inv.CloseContainer();
                 int now = inv.Inv.Count(_recipe.Result);
-                if (now <= _before && Age < 40) return TaskStatus.Running;   // updates still arriving
+                // updates still arriving (two seconds from the craft itself: counted from the task's start, a walk to the
+                // table had used the wait up and a late slot update read as "crafted nothing")
+                if (now <= _before && OwnTicks - _craftedAt < 40) return TaskStatus.Running;
                 if (now <= _before) return Fail($"crafted nothing ({_recipe.Result})");
                 bot.Memory.Count("crafted_" + _recipe.Result, now - _before);
                 // a table we put down just for this goes back in the bag, like a player carrying one around

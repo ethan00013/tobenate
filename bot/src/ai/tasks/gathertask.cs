@@ -57,10 +57,16 @@ public sealed class GatherTask : BotTask
         return false;
     }
 
+    private static readonly (int X, int Z)[] ColumnAndSides = { (0, 0), (1, 0), (-1, 0), (0, 1), (0, -1) };
+
     /// <summary>
     /// whether a known block is worth going for: not given up on, not our portal, grown (crops), not leaves we
     /// placed, not in the bedrock layer, not holding back lava, not in a flooded spot. the planner uses the same test.
     /// </summary>
+    /// <remarks>
+    /// the filter of most block searches (the planner, every obtain step, the kit's batches): cheapest checks first,
+    /// memory lookups by place, no allocation per candidate.
+    /// </remarks>
     public static bool Minable(Core.Bot bot, Memory.Failures failures, BlockPos p, int state)
     {
         if (failures.BlockBanned(p) || !bot.CanEdit(p)) return false;   // given up on, or inside spawn protection
@@ -87,7 +93,7 @@ public sealed class GatherTask : BotTask
             for (int dy = 1; dy <= 14; dy++) if (rg.Fluid(lv.GetState(p.X, p.Y + dy, p.Z)) == FluidKind.Water) above++;
             if (above >= 4) return false;
             // (the block's own column and the four beside it: a trunk standing in a lake has logs above it, water round it)
-            foreach (var (ox, oz) in new[] { (0, 0), (1, 0), (-1, 0), (0, 1), (0, -1) })
+            foreach (var (ox, oz) in ColumnAndSides)
             {
                 int wet = 0;
                 for (int dy = ox == 0 && oz == 0 ? 1 : 0; dy <= 4 && rg.Fluid(lv.GetState(p.X + ox, p.Y + dy, p.Z + oz)) == FluidKind.Water; dy++) wet++;
@@ -186,12 +192,11 @@ public sealed class GatherTask : BotTask
             return cost;
         }
         // the cheapest that nobody else grabs first (the claim is taken in the same step)
-        BlockPos best = found[0];
-        foreach (var p in found.OrderBy(Cost))
-        {
-            best = p;
-            if (Manage.Coordinator.TryClaimBlock(me, p)) break;
-        }
+        // (every one taken: the cheapest, shared. the loop used to leave the most expensive one picked)
+        var ordered = found.OrderBy(Cost).ToList();
+        BlockPos best = ordered[0];
+        foreach (var p in ordered)
+            if (Manage.Coordinator.TryClaimBlock(me, p)) { best = p; break; }
         BuildCluster(brain, best, found);
         _current = _cluster.Dequeue();
         Manage.Coordinator.ClaimBlock(me, best);
@@ -255,6 +260,7 @@ public sealed class GatherTask : BotTask
                 {
                     _cluster.Clear();
                     _pendingFail = "no path from here to any " + _item.Replace('_', ' ');
+                    if (Sweep() is { } last) Run(last);   // (what was mined so far is picked up before the failure)
                     return TaskStatus.Running;
                 }
                 brain.Failures.BanBlock(m.Pos, m.FailReason);

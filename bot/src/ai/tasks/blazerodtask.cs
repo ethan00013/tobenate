@@ -18,8 +18,10 @@ public sealed class BlazeRodTask : BotTask
     private readonly int _target;
     private Memory.Failures? _failures;
     private readonly List<BlockPos> _visited = new();
-    private readonly Dictionary<int, (Util.Vec3 Pos, long HitTick)> _hit = new();
+    private readonly KillWatch _kills = new();
+    private readonly BowDraw _bow = new();
     private BlockPos? _spawner, _post;
+    private long _nextSpawnerSearch;
     private (int X, int Z) _facing;
     private BotTask? _fightChild;
     private int _fleetFortressWalks;
@@ -30,7 +32,8 @@ public sealed class BlazeRodTask : BotTask
     public static int Rods(Brain b)
     {
         var inv = b.Bot.Inventory.Inv;
-        return inv.Count("blaze_rod") + (inv.Count("blaze_powder") + 1) / 2;
+        // (two powder a rod, rounded down: rounded up, 6 rods and 1 powder counted as 7 and the eyes came out one short)
+        return inv.Count("blaze_rod") + inv.Count("blaze_powder") / 2;
     }
 
     public override string Name => $"getting blaze rods ({_have}/{_target})";
@@ -51,11 +54,15 @@ public sealed class BlazeRodTask : BotTask
         brain.TaskFights = e => e.TypeName == "blaze";
     }
 
+    /// <summary>carried on after a death (Stop gave the blazes back to the reflexes): they are ours again.</summary>
+    protected override void Resume(Brain brain) => brain.TaskFights = e => e.TypeName == "blaze";
+
     public override void Stop(Brain brain)
     {
         base.Stop(brain);
         brain.TaskFights = null;
         brain.Bot.Items.StopBlock();
+        if (_bow.Drawing) _bow.Release(brain.Bot);   // (a draw does not survive a stop: carried on later, it starts afresh)
     }
 
     private void RunFight(BotTask t)
@@ -64,11 +71,25 @@ public sealed class BlazeRodTask : BotTask
         Run(t);
     }
 
-    private static List<Entities.TrackedEntity> Visible(Core.Bot bot, double range)
+    private List<Entities.TrackedEntity> _visible = new();
+    private long _visibleTick = -1;
+
+    /// <summary>
+    /// the living blazes in sight within <paramref name="range"/> (at most 32). the raycasts are done once a tick: the
+    /// interrupt check and the update both ask.
+    /// </summary>
+    private List<Entities.TrackedEntity> Visible(Core.Bot bot, double range)
     {
-        var eye = bot.Body.EyePosition;
-        return bot.Entities.Within(bot.Body.Pos, range, e => e.TypeName == "blaze" && Alive(e))
-            .Where(b => Interact.Raycast.CanSee(bot.Level, eye, b.EyePosition)).ToList();
+        if (_visibleTick != bot.TickCount)
+        {
+            _visibleTick = bot.TickCount;
+            var eye = bot.Body.EyePosition;
+            _visible = bot.Entities.Within(bot.Body.Pos, 32, e => e.TypeName == "blaze" && Alive(e))
+                .Where(b => Interact.Raycast.CanSee(bot.Level, eye, b.EyePosition)).ToList();
+        }
+        if (range >= 32) return _visible;
+        var pos = bot.Body.Pos;
+        return _visible.Where(b => b.Position.DistanceToSqr(pos) <= range * range).ToList();
     }
 
     /// <summary>a blaze about to fire at us, or one in our face: stop whatever the child does and deal with it.</summary>
@@ -106,7 +127,12 @@ public sealed class BlazeRodTask : BotTask
         if (!goingToPost && Guard(brain, vis, ref input)) return TaskStatus.Running;
 
         // ---- at the spawner: bunker and fight
-        _spawner ??= bot.Blocks.FindNearest(new[] { "spawner" }, pos, 256, 6, (p, _) => InFortress(bot, p)).Cast<BlockPos?>().FirstOrDefault();
+        // (the search, a nether brick search per spawner found, once a second while none is known, not every tick)
+        if (_spawner == null && bot.TickCount >= _nextSpawnerSearch)
+        {
+            _nextSpawnerSearch = bot.TickCount + 20;
+            _spawner = bot.Blocks.FindNearest(new[] { "spawner" }, pos, 256, 6, (p, _) => InFortress(bot, p)).Cast<BlockPos?>().FirstOrDefault();
+        }
         if (_spawner is { } sp)
         {
             // blazes already shooting and the spawner close: build the bunker right here. walking about a fortress
@@ -254,23 +280,15 @@ public sealed class BlazeRodTask : BotTask
     private bool CheckKills(Brain brain)
     {
         var bot = brain.Bot;
-        foreach (var b in bot.Entities.Within(bot.Body.Pos, 32, e => e.TypeName == "blaze"))
-            if (b.LastHurtTick >= bot.TickCount - 2) _hit[b.Id] = (b.Position, bot.TickCount);
-        foreach (var (id, h) in _hit.ToList())
+        if (_kills.NewKill(bot, "blaze", 20 * 6, 10) is not { } at) return false;
+        bot.Memory.Count("kills_blaze");
+        Util.Log.Combat($"killed a blaze at {at}");
+        bot.Items.StopBlock();
+        RunFight(new CollectDropsTask(at, 5, e => e.Item.Is("blaze_rod"))
         {
-            if (bot.Entities.Get(id) != null) continue;
-            _hit.Remove(id);
-            if (bot.TickCount - h.HitTick >= 20 * 6 || h.Pos.DistanceToSqr(bot.Body.Pos) > 10 * 10) continue;
-            bot.Memory.Count("kills_blaze");
-            Util.Log.Combat($"killed a blaze at {h.Pos}");
-            bot.Items.StopBlock();
-            RunFight(new CollectDropsTask(h.Pos, 5, e => e.Item.Is("blaze_rod"))
-            {
-                WaitTicks = 25, Nav = new NavOptions { MaxNodes = 3000, AllowBreak = false, MaxFall = 1 }
-            });
-            return true;
-        }
-        return false;
+            WaitTicks = 25, Nav = new NavOptions { MaxNodes = 3000, AllowBreak = false, MaxFall = 1 }
+        });
+        return true;
     }
 
     /// <summary>shield up toward the blaze whose fireball is coming (and crouched: knockback must not push us off anything).</summary>
@@ -321,17 +339,13 @@ public sealed class BlazeRodTask : BotTask
         input = input with { Forward = false, Sprint = false };
         if (bot.Items.AttackStrength >= 0.9f && bot.Look.RemainingDegrees < 20f && bot.Items.Attack(t))
         {
-            _hit[t.Id] = (t.Position, bot.TickCount);
+            _kills.Hit(t, bot.TickCount);
             Util.Log.Combat($"hit blaze #{t.Id} (hp {t.Health:F0}), my hp {bot.Status.Health:F0}");
         }
         return true;
     }
 
-    private int _draw = -1, _bowCooldown;
-    private int _shotAt = -1;
-
-    public static bool HasBow(Core.Bot bot) =>
-        bot.Inventory.Inv.FindSlot(s => s.Is("bow") && s.DurabilityLeft > 1) >= 0 && bot.Inventory.Inv.Count("arrow") > 0;
+    private int _bowCooldown;
 
     /// <summary>
     /// shoots the nearest blaze in sight with the bow (full draw, aimed above it for the arrow's drop: ~3 blocks a
@@ -349,7 +363,7 @@ public sealed class BlazeRodTask : BotTask
         // with two of them in our face is how it burned to death)
         if (vis.Any(b => b.Position.DistanceToSqr(bot.Body.Pos) < Constants.BowMinRange * Constants.BowMinRange))
         {
-            if (_draw >= 0) { bot.Items.StopUse(); _draw = -1; }
+            if (_bow.Drawing) _bow.Release(bot);
             return false;
         }
         // only a blaze an arrow can actually reach (the arc traced against the blocks: one that is merely "in sight"
@@ -357,26 +371,20 @@ public sealed class BlazeRodTask : BotTask
         var target = vis.Where(b => b.Position.DistanceToSqr(bot.Body.Pos) is > Constants.BowMinRange * Constants.BowMinRange and < 28 * 28)
             .OrderBy(b => b.Position.DistanceToSqr(bot.Body.Pos))
             .FirstOrDefault(b => Interact.Ballistics.Lead(bot.Level, eye0, b.Position.Add(0, b.Height * 0.5, 0), b.Motion) != null);
-        if (_draw >= 0 && (target == null || charged && _draw < 14 || !bot.Inventory.Inv.MainHand.Is("bow")))
+        if (_bow.Drawing && (target == null || charged && _bow.Ticks < 14 || !bot.Inventory.Inv.MainHand.Is("bow")))
         {
-            bot.Items.StopUse();   // lets go (wasting the shot is better than eating three fireballs)
-            _draw = -1;
+            _bow.Release(bot);   // lets go (wasting the shot is better than eating three fireballs)
             return false;
         }
-        if (target == null || !HasBow(bot)) return false;
-        if (_draw < 0)
+        if (target == null || !BowDraw.HasBow(bot)) return false;
+        if (!_bow.Drawing)
         {
             if (charged || _bowCooldown > 0 || bot.Items.IsUsing) return false;
-            if (!bot.Hotbar.Hold(st => st.Is("bow") && st.DurabilityLeft > 1)) return true;
-            if (!bot.Inventory.Inv.MainHand.Is("bow")) return true;
-            bot.Items.StopBlock();
+            if (!_bow.TryStart(bot)) return true;
             bot.Nav.Stop();
-            bot.Items.StartUse(200);
-            _draw = 0;
-            _shotAt = target.Id;
             return true;
         }
-        _draw++;
+        _bow.Advance();
         var eye = bot.Body.EyePosition;
         var c = target.Position.Add(0, target.Height * 0.5, 0);
         double d = c.DistanceTo(eye);
@@ -384,20 +392,18 @@ public sealed class BlazeRodTask : BotTask
         // let go rather than put the arrow into the wall, and pick again next tick
         if (Interact.Ballistics.Lead(bot.Level, eye, c, target.Motion) is not { } shot)
         {
-            bot.Items.StopUse();
-            _draw = -1;
+            _bow.Release(bot);
             _bowCooldown = 4;
             return false;
         }
         bot.Look.LookAtAngles(shot.Yaw, shot.Pitch);
         // crouched only with a drop beside us (knockback off a bridge); otherwise a crouch just slows getting out of fire
         input = input with { Forward = false, Sprint = false, Jump = false };
-        if (_draw >= 21 && bot.Look.RemainingDegrees < 1.5f || _draw > 45)
+        if (_bow.Ticks >= 21 && bot.Look.RemainingDegrees < 1.5f || _bow.Ticks > 45)
         {
-            bot.Items.StopUse();   // releasing the bow fires the arrow
-            _hit[target.Id] = (target.Position, bot.TickCount);
+            _bow.Release(bot);   // releasing the bow fires the arrow
+            _kills.Hit(target, bot.TickCount);
             Util.Log.Combat($"shot at blaze #{target.Id} {d:F0} blocks away (hp {target.Health:F0}), my hp {bot.Status.Health:F0}");
-            _draw = -1;
             _bowCooldown = 4;
         }
         return true;
@@ -473,176 +479,4 @@ public sealed class BlazeRodTask : BotTask
         _have = Rods(brain);
         return TaskStatus.Running;
     }
-}
-
-/// <summary>
-/// ender pearls from endermen (0-1 each). they never teleport away from a sword hit, so plain melee works; the bot
-/// looks for them where they are common: warped forests in the nether at any time, open land in the overworld at
-/// night. during the day in the overworld it fails right away so the caller can do something useful until dusk.
-/// </summary>
-public sealed class PearlTask : BotTask
-{
-    private readonly int _target;
-    private int _searches, _waits;
-    private long _waitStart = -1;
-
-    public PearlTask(int target) => _target = target;
-
-    public static int Pearls(Brain b) => b.Bot.Inventory.Inv.Count("ender_pearl") + b.Bot.Inventory.Inv.Count("ender_eye");
-    public override string Name => $"hunting endermen for pearls ({_have}/{_target})";
-    private int _have, _fleetWalks;
-
-    protected override TaskStatus Update(Brain brain, ref PlayerInput input)
-    {
-        var bot = brain.Bot;
-        _have = Pearls(brain);
-        if (_have >= _target) return TaskStatus.Done;
-        var pos = bot.Body.Pos;
-        if (FightEnderman(brain, ref input)) { _waitStart = -1; return TaskStatus.Running; }
-
-        if (bot.Level.DimensionName.EndsWith("the_nether"))
-        {
-            var warped = bot.Blocks.FindNearest(new[] { "warped_nylium" }, pos, 400, 1);
-            if (warped.Count > 0)
-            {
-                bot.Memory.SetWaypoint("warped_forest", warped[0], bot.Status.GameTime);
-                Manage.Coordinator.SharePlace(Manage.Coordinator.ServerOf(bot), "warped_forest", "the_nether", warped[0], bot.Config.Username);
-                if (warped[0].DistSqr(pos) > 24 * 24)
-                {
-                    Run(new GoToTask(new GoalNear(warped[0], 6), "the warped forest", new NavOptions { MaxNodes = 30000 }, 20 * 180));
-                    return TaskStatus.Running;
-                }
-                if (_waitStart < 0) _waitStart = bot.TickCount;
-                if (bot.TickCount - _waitStart > 20 * 60 * 5) return Fail("no endermen came for five minutes");
-                if (++_waits % 20 == 0) _skip.Clear();   // the ones we gave up on may be reachable from here now
-                // endermen spawn all the time here: wander a little through the forest
-                var spots = bot.Blocks.FindNearest(new[] { "warped_nylium" }, pos, 40, 32);
-                if (_waits % 3 == 0 && spots.Count > 0)
-                {
-                    var s = spots[Random.Shared.Next(spots.Count)];
-                    Run(new GoToTask(new GoalNear(s.Above, 2), "around the forest", new NavOptions { MaxNodes = 8000 }, 20 * 40));
-                }
-                else Run(new WaitTask(60, "waiting for endermen"));
-                return TaskStatus.Running;
-            }
-            // a teammate found one out of our sight: walk there
-            var fleetWf = Manage.Coordinator.PlaceOf(Manage.Coordinator.ServerOf(bot), "warped_forest", "the_nether", pos, 1500);
-            if (fleetWf != null && _fleetWalks++ < 2)
-            {
-                Run(new GoToTask(new GoalNear(fleetWf.Pos, 6), $"{fleetWf.By}'s warped forest", new NavOptions { MaxNodes = 40000 }, 20 * 300));
-                return TaskStatus.Running;
-            }
-            if (++_searches > 3) return Fail("no warped forest found");
-            Run(new ExploreChunksTask("a warped forest", () => bot.Blocks.FindNearest(new[] { "warped_nylium" }, bot.Body.Pos, 400, 1).Count > 0, 12));
-            return TaskStatus.Running;
-        }
-
-        // overworld: endermen spawn in the dark, so at night walk the land (new chunks spawn new mobs)
-        if (!bot.Status.IsNight) return Fail("endermen only come out at night");
-        if (++_searches > 20) return Fail("found too few endermen tonight");
-        Run(new ExploreTask(new[] { "enderman" }, () => bot.Entities.Nearest(bot.Body.Pos, 56, e => e.TypeName == "enderman") != null));
-        return TaskStatus.Running;
-    }
-
-    private readonly Dictionary<int, (Util.Vec3 Pos, long HitTick)> _hit = new();
-    private readonly HashSet<int> _skip = new();
-    private int _targetId = -1, _stareTicks, _approaches;
-
-    protected override void Start(Brain brain) => brain.TaskFights = e => e.TypeName == "enderman";
-
-    public override void Stop(Brain brain)
-    {
-        base.Stop(brain);
-        brain.TaskFights = null;
-    }
-
-    /// <summary>a fight against an enderman (or one in sight to start) interrupts walking about.</summary>
-    protected override bool Interrupts(Brain brain, BotTask child)
-    {
-        if (child is CollectDropsTask) return false;
-        var bot = brain.Bot;
-        // walking to an angry one that would not come: only stop once it is in reach
-        if (ReferenceEquals(child, _chase))
-            return bot.Entities.Within(bot.Body.Pos, 6, e => e.TypeName == "enderman").Any(e => bot.Items.ReachTo(e) <= 3);
-        return bot.Entities.Within(bot.Body.Pos, 24, e => e.TypeName == "enderman" && (e.Angry || _hit.ContainsKey(e.Id))).Any();
-    }
-
-    private BotTask? _chase;
-    private int _angryWait, _chases;
-
-    /// <summary>
-    /// how players kill endermen: look one in the eyes from a distance (that makes it angry), then stand still on
-    /// safe ground and swing when it comes. an angry enderman teleports right up to its target, so chasing it (over
-    /// cliffs, into lava) is never needed. it never teleports away from a sword hit.
-    /// </summary>
-    private bool FightEnderman(Brain brain, ref PlayerInput input)
-    {
-        var bot = brain.Bot;
-        var body = bot.Body;
-        // a hit enderman that vanished died: its pearl drops there
-        foreach (var e in bot.Entities.Within(body.Pos, 32, e => e.TypeName == "enderman"))
-            if (e.LastHurtTick >= bot.TickCount - 2) _hit[e.Id] = (e.Position, bot.TickCount);
-        foreach (var (id, h) in _hit.ToList())
-        {
-            if (bot.Entities.Get(id) != null) continue;
-            _hit.Remove(id);
-            if (bot.TickCount - h.HitTick > 20 * 5 || h.Pos.DistanceToSqr(body.Pos) > 8 * 8) continue;
-            bot.Memory.Count("kills_enderman");
-            Util.Log.Combat($"killed an enderman at {h.Pos}");
-            Run(new CollectDropsTask(h.Pos, 6, it => it.Item.Is("ender_pearl"))
-            {
-                WaitTicks = 25, Nav = new NavOptions { MaxNodes = 3000, MaxFall = 2, AllowBreak = false }
-            });
-            return true;
-        }
-
-        var all = bot.Entities.Within(body.Pos, 48, e => e.TypeName == "enderman" && e.Health is < 0 or > 0.01f && !_skip.Contains(e.Id)).ToList();
-        if (all.Count == 0) return false;
-        var angry = all.Where(e => e.Angry || _hit.ContainsKey(e.Id)).OrderBy(e => e.Position.DistanceToSqr(body.Pos)).FirstOrDefault();
-        bot.Hotbar.HoldWeapon();
-        if (angry != null)
-        {
-            _stareTicks = 0;
-            bot.Nav.Stop();
-            double reach = bot.Items.ReachTo(angry);
-            // it does not come (stuck in a pit, across a gap): go to it, carefully; give up on it after a few tries
-            if (reach > 4 && ++_angryWait > 100)
-            {
-                _angryWait = 0;
-                if (++_chases > 3) { _skip.Add(angry.Id); _hit.Remove(angry.Id); _chases = 0; return true; }
-                _chase = new GoToTask(new GoalNear(BlockPos.Of(angry.Position), 2), "the enderman", new NavOptions { MaxNodes = 8000, MaxFall = 3 }, 20 * 30);
-                Run(_chase);
-                return true;
-            }
-            if (reach <= 4) _angryWait = 0;
-            bot.Look.LookAtPoint(angry.Position.Add(0, 1.6, 0));   // the body: staring at the head again is not needed
-            input = input with { Sprint = false, Jump = false, Forward = false };
-            if (reach <= 2.9 && bot.Items.AttackStrength >= 0.92f && bot.Look.RemainingDegrees < 25f && bot.Items.Attack(angry))
-            {
-                _hit[angry.Id] = (angry.Position, bot.TickCount);
-                Util.Log.Combat($"hit enderman #{angry.Id} (hp {angry.Health:F0}), my hp {bot.Status.Health:F0}");
-            }
-            else if (reach is > 2.9 and < 4.5 && brain.Combat.SafeStep(1)) input = input with { Forward = true };   // a step to meet it
-            return true;
-        }
-
-        // nobody angry yet: stare one down from a safe spot (it screams and comes)
-        var target = all.OrderBy(e => e.Position.DistanceToSqr(body.Pos)).First();
-        if (_targetId != target.Id) { _targetId = target.Id; _stareTicks = 0; _approaches = 0; }
-        bool see = Interact.Raycast.CanSee(bot.Level, body.EyePosition, target.EyePosition);
-        double d = target.Position.DistanceTo(body.Pos);
-        if (see && d < 40)
-        {
-            bot.Nav.Stop();
-            bot.Look.LookAtPoint(target.EyePosition);
-            input = input with { Forward = false, Sprint = false };
-            if (++_stareTicks > 20 * 12) { _skip.Add(target.Id); _targetId = -1; }   // it would not look back: another one
-            return true;
-        }
-        if (++_approaches > 3) { _skip.Add(target.Id); _targetId = -1; return false; }
-        Run(new GoToTask(new GoalNear(BlockPos.Of(target.Position), 10), "an enderman", new NavOptions { MaxNodes = 8000, MaxFall = 2 }, 20 * 30));
-        return true;
-    }
-
-    protected override TaskStatus OnChildDone(Brain brain, BotTask child, TaskStatus status) => TaskStatus.Running;
 }

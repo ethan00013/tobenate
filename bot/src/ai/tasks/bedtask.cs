@@ -19,7 +19,7 @@ public sealed class BedTask : BotTask
     private readonly bool _obtain;
     private int _phase;
     private BlockPos? _spot;
-    private int _tries;
+    private int _tries, _placeStart;
     private bool _triedObtain;
 
     public BedTask(bool obtain = false, bool pickUp = false)
@@ -65,6 +65,7 @@ public sealed class BedTask : BotTask
                 // a bed that stays is where we respawn: not in the dark (picked up again after the night, it does not matter)
                 if (!PickUp && !Opportunity.Opportunities.SafeToWakeUp(bot.Level, brain.Feet)) return Fail("too dark here to respawn");
                 _phase = 1;
+                _placeStart = OwnTicks;
                 return TaskStatus.Running;
             case 1:
             {
@@ -94,7 +95,8 @@ public sealed class BedTask : BotTask
                     _spot = null;
                     if (++_tries > 5) return Fail("could not place the bed: " + r);
                 }
-                if (Age > 20 * 40) return Fail("placing the bed took too long");
+                // (own ticks since the placing began: on the task's age, the minutes spent making the bed failed it at once)
+                if (OwnTicks - _placeStart > 20 * 40) return Fail("placing the bed took too long");
                 return TaskStatus.Running;
             }
             case 2:

@@ -33,11 +33,12 @@ public sealed class FoodTask : BotTask
         if (_have >= _points) return TaskStatus.Done;
         if (++_rounds > 12) return Fail("could not find enough food");
 
-        // raw meat + a furnace -> cook it (cooked food is worth more than twice as much)
+        // raw meat + a furnace and the fuel for it -> cook it (cooked food is worth more than twice as much). without
+        // fuel in the bag it is not a cook but a smelt plan with a wood run first, and a starving bot eats the raw meat
         foreach (var (raw, cooked) in Knowledge.Cookable)
         {
             int n = inv.Count(raw);
-            if (n >= 3 && (Furnaces.FindFree(brain) != null || inv.Has("furnace") || inv.Count("cobblestone") >= 8))
+            if (n >= 3 && Furnaces.CanCook(brain, n))
             {
                 Run(new ObtainTask(cooked, inv.Count(cooked) + n));
                 return TaskStatus.Running;

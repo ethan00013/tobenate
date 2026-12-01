@@ -123,6 +123,7 @@ public sealed class Brain : IBehavior
     {
         _emergency?.Stop(this);
         _emergency = null;
+        _supplying = false;   // (else the next failed emergency, a food run, would set the supply cooldown)
         Opportunities.Cancel();
         Current?.Stop(this);
         Current = null;
@@ -159,13 +160,16 @@ public sealed class Brain : IBehavior
         {
             _autoStarted = true;
             var g = bot.Config.Ai.AutoGoal;
-            if (!string.IsNullOrWhiteSpace(g)) Commands.Run(g.Trim().TrimStart('!'), "config");
+            if (!string.IsNullOrWhiteSpace(g)) Commands.Run(g.Trim().TrimStart('!'), "config", console: true);   // (from the config, not a player: "me" is nobody)
         }
 
         if (_death != null)
         {
             // just respawned: reflexes only until the death is dealt with (the stopped task must not walk on with
             // its old state before AfterRespawn decides what comes next)
+            // (a respawn is not a portal: the dimension we respawned in is taken as known, so NoteArrival does not
+            // record a way home here once the death is dealt with)
+            _arrivedDim = bot.Level.DimensionName;
             if (bot.TickCount - _death.Value.Tick > 60) AfterRespawn();
             if (_death != null) { Watchdog.Reset(); Survival.Tick(ref input); return; }
         }
@@ -348,6 +352,8 @@ public sealed class Brain : IBehavior
         if (Bot.TickCount - _lastSurroundings < 20) return;
         _lastSurroundings = Bot.TickCount;
         if (Manage.Coordinator.IsMember(Bot.Config.Username)) Ai.Pvp.GearShare.Report(Bot);
+        // where the real players are, for the fleet: once a second from here, not on the web summary's cadence
+        Web.BotSummary.ReportSightings(this);
         War.IntelWatch.Observe(this, ref _nextBaseScan);
         Tasks.ExploreCoverage.NoteVisited(Bot);
         if (Bot.TickCount % 200 < 20)
@@ -395,7 +401,7 @@ public sealed class Brain : IBehavior
         if (!safe || dist >= 300 || trap)
         {
             Say($"i died at {d.Pos} ({d.Cause}), " + (trap ? "that spot keeps killing me, leaving my things" : "too far / unsafe to get my things back") + ". starting over");
-            if (!Loadout.HasWeapon(Bot.Inventory.Inv)) KitUpFirst(Current);
+            if (!Loadout.HasWeapon(Bot.Inventory.Inv)) KitUpFirst(Interrupted());
             return;
         }
 
@@ -404,14 +410,35 @@ public sealed class Brain : IBehavior
             // killed by a player: they are probably still there. rebuild a basic kit first (it also takes a while,
             // so they move on), then go for the stuff if it has not despawned
             Say($"{killer} killed me at {d.Pos}. getting a sword first, then my things");
-            BotTask? after = Bot.TickCount - d.Tick < 20 * 200 ? new RecoverItemsTask(d.Pos, d.Tick, Current) : Current;
+            var order = Interrupted();
+            if (order != null) EnqueueFront(order);
+            if (Bot.TickCount - d.Tick < 20 * 200) EnqueueFront(new RecoverItemsTask(d.Pos, d.Tick, null));
             Current = new GearUpTask(Loadout.Starter);
-            if (after != null) _queue.Enqueue(after);
             return;
         }
 
         Say($"i died at {d.Pos} ({d.Cause}). going back for my things ({dist:F0} blocks)");
-        Current = new RecoverItemsTask(d.Pos, d.Tick, Current);
+        // the fetch runs as the brain's task with the order queued right behind it, not wrapped round the order: a
+        // wrapper hid the order's children from everything that looks down the task chain (the watchdog's patience,
+        // detours, what the bag keeps, the filler guard)
+        var then = Interrupted();
+        if (then != null) EnqueueFront(then);
+        Current = new RecoverItemsTask(d.Pos, d.Tick, null);
+    }
+
+    /// <summary>
+    /// the order the death interrupted, to carry on with after the respawn steps. a fetch of items from an earlier
+    /// death is not carried on (its things are gone or the next fetch picks them up).
+    /// </summary>
+    private BotTask? Interrupted() => Current is RecoverItemsTask { Then: null } ? null : Current;
+
+    /// <summary>puts a task at the head of the queue: it runs as soon as the current one ends, before older queued ones.</summary>
+    private void EnqueueFront(BotTask task)
+    {
+        var rest = _queue.ToArray();
+        _queue.Clear();
+        _queue.Enqueue(task);
+        foreach (var t in rest) _queue.Enqueue(t);
     }
 
     private string? _killer;
@@ -441,8 +468,8 @@ public sealed class Brain : IBehavior
     /// <summary>makes a basic sword before carrying on with <paramref name="then"/>.</summary>
     private void KitUpFirst(BotTask? then)
     {
+        if (then != null) EnqueueFront(then);
         Current = new GearUpTask(Loadout.Starter);
-        if (then != null) _queue.Enqueue(then);
     }
 
     // ------------------------------------------------------------------ helpers for tasks

@@ -13,7 +13,7 @@ public sealed class MineBlockTask : BotTask
     private int _expectedBlock = -1;
     private int _phase;   // 0 walk, 1 dig, 2 collect
     private int _digTicks;
-    private int _sidesteps;
+    private int _sidesteps, _holdTicks;
 
     public MineBlockTask(BlockPos pos, bool collect = true)
     {
@@ -98,7 +98,13 @@ public sealed class MineBlockTask : BotTask
             _phase = 0;
             return TaskStatus.Running;
         }
-        if (!bot.Hotbar.HoldBestToolFor(block)) return TaskStatus.Running;
+        // (a tool that never comes into hand used to wait here for ever, before the dig timeouts below were counted)
+        if (!bot.Hotbar.HoldBestToolFor(block))
+        {
+            if (++_holdTicks > 20 * 10) return Fail($"could not take a tool in hand for {block.Name}");
+            return TaskStatus.Running;
+        }
+        _holdTicks = 0;
         // not even a start after 12 s (a face it cannot reach or see): the next block is the better bet than a full minute of this
         if (_digTicks > 20 * 12 && bot.Digger.Progress < 0.03 && !(bot.Digger.IsDigging && bot.Digger.Target == _pos && bot.Digger.TicksLeft > 0))
             return Fail($"could not start breaking {block.Name}");

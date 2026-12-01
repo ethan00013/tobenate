@@ -37,7 +37,7 @@ public sealed class SetSpawnTask : BotTask
             // asleep, the server holds us in the bed: give the night a moment to pass, then get up
             if (++_asleepTicks < SleepTicks && bot.Status.IsNight) return TaskStatus.Running;
             bot.Send(PlayPackets.PlayerCommand(bot.EntityId, 0));   // STOP_SLEEPING (harmless when awake)
-            bot.Memory.SetWaypoint("spawn", _bed, bot.TickCount);
+            bot.Memory.SetWaypoint("spawn", _bed, bot.Status.GameTime);
             brain.Say("spawn set at a bed", important: false);
             return TaskStatus.Done;
         }
@@ -53,7 +53,7 @@ public sealed class SetSpawnTask : BotTask
             _wait = 10;
             if (++_clicks >= 2) _clicked = true;   // the first click may go out before the head is round
         }
-        if (Age > 20 * 90) return Fail("could not use the bed");
+        if (OwnTicks > 20 * 90) return Fail("could not use the bed");   // (own ticks: the walk to the bed has its own timeout)
         return TaskStatus.Running;
     }
 }

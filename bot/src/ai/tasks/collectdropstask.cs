@@ -45,7 +45,7 @@ public sealed class CollectDropsTask : BotTask
         !b.Knowledge.IsJunk(e.Item.Name) && !b.Bag.IsOurDrop(e) && !e.Item.WornOut &&   // (a nearly broken tool is thrown out again)
         // already carrying as much as is worth carrying: it would only be thrown out again (drop / pick up loop)
         b.Bot.Inventory.Inv.Count(e.Item.Name) < Knowledge.KeepLimit(e.Item.Name) &&
-        (b.Bot.Inventory.Inv.RoomFor(e.Item.Name) > 0 || b.Knowledge.PickDropSlot(new HashSet<string> { e.Item.Name }) >= 0);
+        (b.Bot.Inventory.Inv.RoomFor(e.Item.Name) > 0 || b.Knowledge.PickDropSlot(e.Item.Name) >= 0);
 
     protected override TaskStatus Update(Brain brain, ref PlayerInput input)
     {

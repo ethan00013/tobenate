@@ -12,8 +12,8 @@ public sealed class PlaceUtilityTask : BotTask
 {
     private readonly string _item;
     private BlockPos? _spot;
-    private int _tries, _relocations;
-    private long _ageBase;
+    private int _tries, _relocations, _protectionWalks;
+    private int _ageBase;
 
     public PlaceUtilityTask(string item) => _item = item;
     public BlockPos? Placed { get; private set; }
@@ -78,7 +78,9 @@ public sealed class PlaceUtilityTask : BotTask
         if (bot.Inventory.Open != null) { bot.Inventory.CloseContainer(); return TaskStatus.Running; }
         if (_spot == null && !bot.CanEdit(brain.Feet) && bot.SpawnProtection.Spawn is { } spawn)
         {
-            // nothing can be placed (or used) inside spawn protection: walk out of it first
+            // nothing can be placed (or used) inside spawn protection: walk out of it first (a few tries: a walk that
+            // keeps failing is not retried for ever)
+            if (++_protectionWalks > 3) return Failed(brain, "cannot get out of spawn protection to place " + _item);
             Run(new GoToTask(new GoalOutsideSquare(spawn.X, spawn.Z, bot.SpawnProtection.Radius), "out of spawn protection",
                 new NavOptions { MaxNodes = 20000 }, 20 * 120));
             return TaskStatus.Running;
@@ -86,7 +88,11 @@ public sealed class PlaceUtilityTask : BotTask
         // standing in water (nothing goes into water cells), or here is where placing failed lately: somewhere else
         if (_spot == null && (bot.Body.InWater || brain.Failures.Banned(AreaKey(brain))))
             return Relocate(brain, bot.Body.InWater ? "out of the water" : "somewhere i can place it");
-        _spot ??= FindSpot(brain, brain.Failures);
+        if (_spot == null)
+        {
+            _spot = FindSpot(brain, brain.Failures);
+            _ageBase = OwnTicks;   // (the confirmation wait is per spot)
+        }
         if (_spot == null) return Relocate(brain, "open ground");
         var p = _spot.Value;
         if (!bot.Hotbar.HoldItem(_item)) return TaskStatus.Running;
@@ -97,12 +103,13 @@ public sealed class PlaceUtilityTask : BotTask
             _spot = null;
             if (++_tries > 6) return Failed(brain, "could not place " + _item + ": " + r);
         }
-        if (Age - _ageBase > 20 * 20)
+        // (own ticks from when the spot was picked: counted on the task's age, a walk out of the water or out of spawn
+        // protection longer than 20 s got every next spot banned on its first try, and the relocations ran out)
+        if (_spot != null && OwnTicks - _ageBase > 20 * 20)
         {
             // a cramped or flooded spot, a refusing server: give up on this cell and try elsewhere
             brain.Failures.BanBlock(p, "place: no confirmation", 20 * 120);
             _spot = null;
-            _ageBase = Age;
             return Relocate(brain, "open ground to place on");
         }
         return TaskStatus.Running;

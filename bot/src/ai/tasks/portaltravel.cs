@@ -14,7 +14,7 @@ public sealed class EnterPortalTask : BotTask
 {
     private readonly BlockPos _portal;
     private string _startDim = "";
-    private int _walkTicks, _insideTicks, _approaches;
+    private int _walkTicks, _insideTicks, _approaches, _ceilingDigs;
 
     public EnterPortalTask(BlockPos anyPortalBlock) => _portal = anyPortalBlock;
     public override string Name => "going through the portal";
@@ -59,6 +59,16 @@ public sealed class EnterPortalTask : BotTask
             Run(new GoToTask(new GoalNear(stand, 0.8), "in front of the portal", null, 20 * 90));
             return TaskStatus.Running;
         }
+        // the frame's bottom row is a step up: in a low cave the ceiling above us stops the jump (never the frame itself)
+        var ceiling = feet.Offset(0, 2, 0);
+        int cst = bot.Level.GetState(ceiling.X, ceiling.Y, ceiling.Z);
+        string cname = GameData.BlockName(cst);
+        if (body.HorizontalCollision && BlockRegistry.Instance.Shape(cst).Length > 0 && cname is not ("obsidian" or "nether_portal")
+            && bot.Memory.At(ceiling) is not { Kind: "portal_frame" } && !GameData.BlockOfState(cst).Unbreakable && _ceilingDigs++ < 4)
+        {
+            Run(new MineBlockTask(ceiling, collect: false));
+            return TaskStatus.Running;
+        }
         var target = bottom.BottomCenter;
         float yaw = Mth.YawTo(target.X - body.Pos.X, target.Z - body.Pos.Z);
         bot.Look.LookAtAngles(yaw, 10f);
@@ -67,6 +77,7 @@ public sealed class EnterPortalTask : BotTask
         return TaskStatus.Running;
     }
 
+    /// <summary>a walk or a ceiling dig that did not work: the approach count and the walk-in timeout still apply.</summary>
     protected override TaskStatus OnChildDone(Brain brain, BotTask child, TaskStatus status) => TaskStatus.Running;
 }
 

@@ -6,7 +6,8 @@ namespace Tobenate.Ai.Tasks;
 
 /// <summary>
 /// after dying: run back to where it happened and pick the dropped items up before they despawn (5 minutes), then
-/// carry on with whatever the bot was doing.
+/// carry on with <paramref name="then"/> if one is given (the brain queues the interrupted order behind this task
+/// instead; the war hands none).
 /// </summary>
 public sealed class RecoverItemsTask : BotTask
 {
@@ -21,6 +22,9 @@ public sealed class RecoverItemsTask : BotTask
         _diedTick = diedTick;
         _then = then;
     }
+
+    /// <summary>what runs after the items are picked up (null: nothing, the task ends).</summary>
+    public BotTask? Then => _then;
 
     public override string Name => _phase < 2 ? $"getting my stuff back at {_at}" : _then?.Name ?? "done";
     public override string Describe => _phase < 2 ? base.Describe : _then?.Describe ?? Name;
@@ -41,19 +45,28 @@ public sealed class RecoverItemsTask : BotTask
             Run(new CollectDropsTask(_at.Center, 10));
             return TaskStatus.Running;
         }
-        if (_then == null) return TaskStatus.Done;
-        return _then.Tick(brain, ref input);
+        if (_then == null || _phase >= 3) return TaskStatus.Done;
+        // the rest runs as a real child, so the watchdog, detours and the bag see down its whole chain
+        _phase = 3;
+        Run(_then);
+        return TaskStatus.Running;
     }
 
     protected override TaskStatus OnChildDone(Brain brain, BotTask child, TaskStatus status)
     {
+        if (ReferenceEquals(child, _then))
+        {
+            if (status == TaskStatus.Failed) FailReason = child.FailReason;
+            return status;
+        }
         if (child is GoToTask && status == TaskStatus.Failed) _phase = 2;
         return TaskStatus.Running;
     }
 
     public override void Stop(Brain brain)
     {
+        // (the order is stopped by base.Stop when it is the running child; otherwise here, once)
+        if (_then != null && !ReferenceEquals(Child, _then)) _then.Stop(brain);
         base.Stop(brain);
-        _then?.Stop(brain);
     }
 }

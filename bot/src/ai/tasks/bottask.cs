@@ -42,8 +42,10 @@ public abstract class BotTask
     /// <summary>bot tick the task started on (-1 before its first tick).</summary>
     public long StartedTick { get; private set; } = -1;
     private long _childTicks;
-    private bool _ended;
+    private bool _ended, _stopped;
     private string? _abort;
+    /// <summary>time already handed to the timeline by a stop (a task stopped and resumed is not counted twice).</summary>
+    private long _reportedTicks, _reportedOwn;
 
     /// <summary>makes the task fail on its next tick with <paramref name="why"/> (the watchdog found it stuck).</summary>
     public void Abort(string why) => _abort = why;
@@ -63,7 +65,7 @@ public abstract class BotTask
             // the run timeline: how long this took, and how much of that was its own (children not counted)
             _ended = true;
             long ticks = brain.Bot.TickCount - StartedTick;
-            try { brain.Timeline.TaskEnded(this, r, ticks, ticks - _childTicks, Depth); } catch { /* never fatal */ }
+            try { brain.Timeline.TaskEnded(this, r, ticks - _reportedTicks, ticks - _childTicks - _reportedOwn, Depth); } catch { /* never fatal */ }
         }
         return r;
     }
@@ -73,9 +75,17 @@ public abstract class BotTask
         if (!_started)
         {
             _started = true;
+            _stopped = false;   // (a stop before the first tick undoes nothing Start set up)
             StartedTick = brain.Bot.TickCount;
             try { brain.Timeline.TaskStarted(this, Depth); } catch { /* never fatal */ }
             Start(brain);
+        }
+        else if (_stopped)
+        {
+            // stopped (a death, a cancelled parent) and now ticked again: the task carries on, but what its Start hooked
+            // up (a mob type it fights itself, ...) was undone by Stop
+            _stopped = false;
+            Resume(brain);
         }
         Age++;
         if (_abort != null)
@@ -141,6 +151,30 @@ public abstract class BotTask
 
     protected virtual void Start(Brain brain) { }
 
+    /// <summary>
+    /// called before the first tick after <see cref="Stop"/> when the task is run again (the brain keeps its task over a
+    /// death and goes on with it after the respawn). re-do here what <see cref="Start"/> set up and Stop undid.
+    /// </summary>
+    protected virtual void Resume(Brain brain) { }
+
+    /// <summary>
+    /// the container at <paramref name="pos"/> with its contents in: null when <paramref name="ready"/> says the open
+    /// screen is the one wanted, otherwise Running while an <see cref="OpenBlockTask"/> walks there and opens it, and
+    /// Failed once that has been tried <see cref="MaxOpenTries"/> times (a screen that opens and closes again at once,
+    /// a chest a cat sits on) instead of retrying for ever.
+    /// </summary>
+    protected TaskStatus? EnsureOpen(Brain brain, World.BlockPos pos, Func<string, bool> menuOk, Func<Inventory.ContainerView, bool> ready, ref int tries)
+    {
+        var open = brain.Bot.Inventory.Open;
+        if (open != null && open.ContentsReceived && ready(open)) return null;
+        if (++tries > MaxOpenTries) return Fail($"the container at {pos} would not stay open");
+        Run(new OpenBlockTask(pos, menuOk));
+        return TaskStatus.Running;
+    }
+
+    /// <summary>how many times <see cref="EnsureOpen"/> walks to and opens a container before giving up.</summary>
+    public const int MaxOpenTries = 4;
+
     /// <summary>checked every tick while a child runs: true stops the child so <see cref="Update"/> runs again.</summary>
     protected virtual bool Interrupts(Brain brain, BotTask child) => false;
     protected abstract TaskStatus Update(Brain brain, ref PlayerInput input);
@@ -156,11 +190,28 @@ public abstract class BotTask
         return TaskStatus.Running;
     }
 
-    /// <summary>cleanup (stop navigation, close screens...). called once when the task ends or is cancelled.</summary>
+    /// <summary>
+    /// cleanup (stop navigation, close screens...). called when the task ends or is cancelled; a cancelled task may be
+    /// ticked again later (see <see cref="Resume"/>). overrides must call this.
+    /// </summary>
     public virtual void Stop(Brain brain)
     {
-        _child?.Stop(brain);
-        _child = null;
+        if (_child != null)
+        {
+            NoteChildTime(brain, _child);
+            _child.Stop(brain);
+            _child = null;
+        }
+        if (_started && !_ended && !_stopped)
+        {
+            // cancelled before it ended (!stop, a death, a parent interrupting it): its time so far still goes on the timeline
+            long ticks = brain.Bot.TickCount - StartedTick;
+            long own = Math.Max(0, ticks - _childTicks - _reportedOwn);
+            try { brain.Timeline.TaskCancelled(this, ticks - _reportedTicks, own, Depth); } catch { /* never fatal */ }
+            _reportedTicks = ticks;
+            _reportedOwn += own;
+        }
+        _stopped = true;
     }
 
     protected TaskStatus Fail(string why)

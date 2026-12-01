@@ -4,7 +4,7 @@ using Tobenate.World;
 
 namespace Tobenate.Ai.Planning;
 
-public enum PlanMethod { Have, Mine, Craft, Smelt, Kill, FillBucket, CastObsidian, Explore, Loot, Impossible }
+public enum PlanMethod { Have, Mine, Craft, Smelt, Kill, FillBucket, CastObsidian, Loot, Impossible }
 
 /// <summary>
 /// one decision of the planner: how to get <see cref="Count"/> of <see cref="Item"/> and roughly how long it takes
@@ -61,7 +61,6 @@ public sealed class PlanNode
             PlanMethod.Kill => $"hunt {Mob}",
             PlanMethod.FillBucket => "fill a bucket",
             PlanMethod.CastObsidian => "pour water on lava",
-            PlanMethod.Explore => "explore for it",
             PlanMethod.Loot => $"loot the chest at {Chest}",
             _ => "no way"
         };

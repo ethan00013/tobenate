@@ -39,7 +39,21 @@ public sealed class Timeline
         var mem = brain.Bot.Memory.FilePath;
         _path = Path.Combine(Path.GetDirectoryName(mem) ?? "memory", "timeline-" + Path.GetFileNameWithoutExtension(mem) + ".jsonl");
         _sessionStart = brain.Bot.TickCount;
+        Rotate();
         Write("session", new { });
+    }
+
+    /// <summary>the file is appended to every session: past this size the old one becomes .1 and a new one starts.</summary>
+    private const long MaxFileBytes = 16L * 1024 * 1024;
+
+    private void Rotate()
+    {
+        try
+        {
+            var f = new FileInfo(_path);
+            if (f.Exists && f.Length > MaxFileBytes) File.Move(_path, _path + ".1", overwrite: true);
+        }
+        catch (Exception e) { Log.Warn("could not rotate the timeline: " + e.Message); }
     }
 
     private long Now => _brain.Bot.TickCount;
@@ -97,6 +111,16 @@ public sealed class Timeline
         if (status == TaskStatus.Failed) Failure(t.Name, t.FailReason, log: false);
         if (depth <= 2 || ticks >= 40 || status == TaskStatus.Failed || t is ObtainTask or GatherTask)
             Write("end", new { task = k, name = t.Name, status = status.ToString(), sec = Sec(ticks), own = Sec(ownTicks), depth, reason = t.FailReason });
+    }
+
+    /// <summary>a task stopped before it ended (!stop, a death, an interrupting parent): its own time still counts.</summary>
+    public void TaskCancelled(BotTask t, long ticks, long ownTicks, int depth)
+    {
+        string k = Kind(t);
+        var cur = _byKind.GetValueOrDefault(k);
+        _byKind[k] = (cur.Ticks + Math.Max(0, ownTicks), cur.Count, cur.Failed);
+        if (depth <= 2 || ticks >= 40 || t is ObtainTask or GatherTask)
+            Write("cancel", new { task = k, name = t.Name, sec = Sec(ticks), own = Sec(ownTicks), depth });
     }
 
     public void Stage(string run, string stage)

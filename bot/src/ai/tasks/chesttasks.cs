@@ -48,7 +48,7 @@ public sealed class LootChestTask : BotTask
 {
     private readonly BlockPos _chest;
     private int _phase;
-    private int _before;
+    private int _before, _opens;
 
     public LootChestTask(BlockPos chest) => _chest = chest;
     public BlockPos Chest => _chest;
@@ -68,13 +68,16 @@ public sealed class LootChestTask : BotTask
                 }
                 _before = inv.Inv.Summary().Values.Sum();
                 _phase = 1;
-                Run(new OpenBlockTask(_chest, m => m.StartsWith("generic_9x")));
                 return TaskStatus.Running;
             case 1:
             {
                 if (inv.Busy) return TaskStatus.Running;
-                var open = inv.Open;
-                if (open == null || !open.IsChest || !open.ContentsReceived) { _phase = 0; return TaskStatus.Running; }
+                if (EnsureOpen(brain, _chest, m => m.StartsWith("generic_9x"), o => o.IsChest, ref _opens) is { } opening)
+                {
+                    if (opening == TaskStatus.Failed) bot.Memory.MarkLooted(_chest, bot.Status.GameTime);   // (will not stay open: not again)
+                    return opening;
+                }
+                var open = inv.Open!;
                 inv.Run("loot chest", Take(brain, open));
                 _phase = 2;
                 return TaskStatus.Running;
@@ -133,7 +136,7 @@ public sealed class StashTask : BotTask
     private readonly bool _deposit;
     private readonly string? _item;
     private readonly int _count;
-    private int _phase;
+    private int _phase, _opens;
     private BlockPos? _chest;
     private bool _triedObtain;
     private PlaceUtilityTask? _placing;
@@ -245,8 +248,8 @@ public sealed class StashTask : BotTask
                 _phase = 2;
                 return TaskStatus.Running;
             case 2:
-                if (inv.Open is { IsChest: true, ContentsReceived: true }) { _phase = 3; return TaskStatus.Running; }
-                Run(new OpenBlockTask(_chest!.Value, m => m.StartsWith("generic_9x")));
+                if (EnsureOpen(brain, _chest!.Value, m => m.StartsWith("generic_9x"), o => o.IsChest, ref _opens) is { } opening) return opening;
+                _phase = 3;
                 return TaskStatus.Running;
             case 3:
             {

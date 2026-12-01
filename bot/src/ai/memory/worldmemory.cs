@@ -64,6 +64,13 @@ public sealed class WorldMemory
 
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true, PropertyNameCaseInsensitive = true };
 
+    /// <summary>
+    /// the known blocks and looted chests by place (the block searches ask "is this one ours / looted" for every
+    /// candidate: a scan of the lists each time was the cost of most searches).
+    /// </summary>
+    private readonly Dictionary<(string Dim, int X, int Y, int Z), KnownBlock> _blockAt = new();
+    private readonly HashSet<(string Dim, int X, int Y, int Z)> _looted = new();
+
     public WorldMemory(string path)
     {
         _path = path;
@@ -73,8 +80,13 @@ public sealed class WorldMemory
         }
         catch (Exception e)
         {
-            Log.Warn("could not read memory file " + path + ": " + e.Message);
+            // kept aside, not overwritten by the next save: the portal, the stash and the calibration are in there
+            Log.Error("could not read memory file " + path + ": " + e.Message);
+            AtomicFile.QuarantineCorrupt(path);
+            _data = new MemoryFile();
         }
+        foreach (var b in _data.Blocks) _blockAt.TryAdd((b.Dimension, b.X, b.Y, b.Z), b);
+        foreach (var w in _data.Looted) _looted.Add((w.Dimension, w.X, w.Y, w.Z));
     }
 
     public string Dimension { get; set; } = "overworld";
@@ -113,11 +125,11 @@ public sealed class WorldMemory
 
     public KnownBlock Remember(string kind, BlockPos p, bool ours)
     {
-        var b = _data.Blocks.FirstOrDefault(k => k.Dimension == Dimension && k.X == p.X && k.Y == p.Y && k.Z == p.Z);
-        if (b == null)
+        if (!_blockAt.TryGetValue((Dimension, p.X, p.Y, p.Z), out var b))
         {
             b = new KnownBlock { Kind = kind, Dimension = Dimension, X = p.X, Y = p.Y, Z = p.Z, Ours = ours };
             _data.Blocks.Add(b);
+            _blockAt[(Dimension, p.X, p.Y, p.Z)] = b;
         }
         b.Kind = kind;
         b.Ours |= ours;
@@ -127,7 +139,11 @@ public sealed class WorldMemory
 
     public void Forget(BlockPos p)
     {
-        if (_data.Blocks.RemoveAll(k => k.Dimension == Dimension && k.X == p.X && k.Y == p.Y && k.Z == p.Z) > 0) Dirty();
+        if (_data.Blocks.RemoveAll(k => k.Dimension == Dimension && k.X == p.X && k.Y == p.Y && k.Z == p.Z) > 0)
+        {
+            _blockAt.Remove((Dimension, p.X, p.Y, p.Z));
+            Dirty();
+        }
     }
 
     public IEnumerable<KnownBlock> BlocksOf(string kind) => _data.Blocks.Where(b => b.Kind == kind && b.Dimension == Dimension);
@@ -135,7 +151,31 @@ public sealed class WorldMemory
     public KnownBlock? NearestBlock(string kind, Vec3 from, double maxDist = 1e9) =>
         BlocksOf(kind).Where(b => b.Pos.DistSqr(from) <= maxDist * maxDist).OrderBy(b => b.Pos.DistSqr(from)).FirstOrDefault();
 
-    public KnownBlock? At(BlockPos p) => _data.Blocks.FirstOrDefault(k => k.Dimension == Dimension && k.X == p.X && k.Y == p.Y && k.Z == p.Z);
+    public KnownBlock? At(BlockPos p) => _blockAt.GetValueOrDefault((Dimension, p.X, p.Y, p.Z));
+
+    /// <summary>
+    /// furnaces in this dimension within <paramref name="radius"/> that are cooking <paramref name="output"/> for us
+    /// (a job at a base far away, or behind a death, is not one to wait for or walk to).
+    /// </summary>
+    public List<KnownBlock> SmeltJobs(string output, Vec3 from, double radius) =>
+        BlocksOf("furnace").Where(f => f.SmeltingCount > 0 && f.SmeltingOutput == output && f.Pos.DistSqr(from) <= radius * radius).ToList();
+
+    /// <summary>the furnace job at <paramref name="p"/> is written off (the furnace cannot be got to, or is gone).</summary>
+    public void ClearSmelt(BlockPos p)
+    {
+        if (At(p) is not { SmeltingCount: > 0 } b) return;
+        b.SmeltingCount = 0;
+        Dirty();
+    }
+
+    /// <summary>marks the memory changed after a <see cref="KnownBlock"/> it handed out was edited in place.</summary>
+    public void Touch() => Dirty();
+
+    /// <summary>how many <paramref name="output"/> those furnaces still have to cook.</summary>
+    public int PendingSmelt(string output, Vec3 from, double radius) => SmeltJobs(output, from, radius).Sum(f => f.SmeltingCount);
+
+    /// <summary>is <paramref name="p"/> one of <see cref="ProtectedBlocks"/> (a lookup, not a walk over the list)?</summary>
+    public bool IsProtected(BlockPos p) => At(p) is { } b && (b.SmeltingCount > 0 || b.Kind is "portal_frame" or "chest" or "stash");
 
     /// <summary>blocks the pathfinder must not dig through: furnaces with our items in them, the portal frame.</summary>
     public IEnumerable<BlockPos> ProtectedBlocks()
@@ -146,13 +186,18 @@ public sealed class WorldMemory
 
     // ------------------------------------------------------------------ chests
 
-    public bool IsLooted(BlockPos p) => _data.Looted.Any(w => w.Dimension == Dimension && w.X == p.X && w.Y == p.Y && w.Z == p.Z);
+    public bool IsLooted(BlockPos p) => _looted.Contains((Dimension, p.X, p.Y, p.Z));
 
     public void MarkLooted(BlockPos p, long time)
     {
-        if (IsLooted(p)) return;
+        if (!_looted.Add((Dimension, p.X, p.Y, p.Z))) return;
         _data.Looted.Add(new Waypoint { Dimension = Dimension, X = p.X, Y = p.Y, Z = p.Z, SavedAt = time });
-        if (_data.Looted.Count > 400) _data.Looted.RemoveAt(0);
+        if (_data.Looted.Count > 400)
+        {
+            var old = _data.Looted[0];
+            _data.Looted.RemoveAt(0);
+            _looted.Remove((old.Dimension, old.X, old.Y, old.Z));
+        }
         Dirty();
     }
 
@@ -215,20 +260,63 @@ public sealed class WorldMemory
         if (_dirtyAt < 0) _dirtyAt = Environment.TickCount64;
     }
 
-    /// <summary>writes the file at most every few seconds.</summary>
+    // the save: the snapshot is taken on the tick thread (the only one that changes the memory), the disk write runs in
+    // the background (a slow disk or a virus scanner stalled the tick every few seconds), one write at a time, the
+    // newest snapshot last, and through AtomicFile (a kill mid-write left a truncated file that wiped the memory)
+    private readonly object _saveGate = new();
+    private string? _queuedJson;
+    private bool _writing;
+
+    /// <summary>writes the file at most every few seconds (<paramref name="force"/>: now, and waits for it).</summary>
     public void Tick(bool force = false)
     {
         if (_dirtyAt < 0) return;
         if (!force && Environment.TickCount64 - _dirtyAt < 5000) return;
         _dirtyAt = -1;
-        try
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-            File.WriteAllText(_path, JsonSerializer.Serialize(_data, Json));
-        }
+        string json;
+        try { json = JsonSerializer.Serialize(_data, Json); }
         catch (Exception e)
         {
             Log.Warn("could not save memory: " + e.Message);
+            return;
+        }
+        bool background = false, now = false;
+        lock (_saveGate)
+        {
+            _queuedJson = json;
+            if (!_writing)
+            {
+                _writing = true;
+                if (force) now = true; else background = true;
+            }
+        }
+        if (background) Task.Run(WriteQueued);
+        else if (now) WriteQueued();
+        else if (force)
+        {
+            // (shutting down while a background write runs: it writes this newest snapshot too before it stops; wait)
+            var until = Environment.TickCount64 + 3000;
+            while (Environment.TickCount64 < until)
+            {
+                lock (_saveGate) if (!_writing) break;
+                Thread.Sleep(10);
+            }
+        }
+    }
+
+    private void WriteQueued()
+    {
+        while (true)
+        {
+            string? json;
+            lock (_saveGate)
+            {
+                json = _queuedJson;
+                _queuedJson = null;
+                if (json == null) { _writing = false; return; }
+            }
+            try { AtomicFile.WriteAllText(_path, json); }
+            catch (Exception e) { Log.Warn("could not save memory: " + e.Message); }
         }
     }
 }

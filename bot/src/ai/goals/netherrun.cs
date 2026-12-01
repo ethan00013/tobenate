@@ -123,7 +123,7 @@ public sealed class NetherRunTask : BotTask
             {
                 if (!_saidFleetPortal) { _saidFleetPortal = true; brain.Say($"using {fleetPortal.By}'s nether portal at {fleetPortal.Pos.X} {fleetPortal.Pos.Z}"); }
                 return Do(brain, $"to {fleetPortal.By}'s portal", new GoToTask(new GoalNear(fleetPortal.Pos, 3), $"{fleetPortal.By}'s portal",
-                    new NavOptions { MaxNodes = 30000 }, 20 * 600) { });
+                    new NavOptions { MaxNodes = 30000 }, 20 * 600));
             }
             return Do(brain, "through the fleet's portal", new PortalTask());
         }

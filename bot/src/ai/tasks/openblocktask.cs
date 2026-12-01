@@ -10,7 +10,7 @@ public sealed class OpenBlockTask : BotTask
     private readonly BlockPos _pos;
     private readonly Func<string, bool> _menuOk;
     private int _clickTicks;
-    private int _clicks;
+    private int _clicks, _unusable;
 
     public OpenBlockTask(BlockPos pos, Func<string, bool> menuOk)
     {
@@ -35,11 +35,15 @@ public sealed class OpenBlockTask : BotTask
             return TaskStatus.Running;
         }
         if (_clickTicks > 0) { _clickTicks--; return TaskStatus.Running; }
-        if (bot.Placer.Use(_pos))
+        if (!bot.Placer.Use(_pos))
         {
-            _clickTicks = 15;
-            if (++_clicks > 5) return Fail("container at " + _pos + " does not open");
+            // the click never went out (not looking at it yet, nothing to click from here): not for ever
+            if (++_unusable > 20 * 20) return Fail("cannot click the container at " + _pos);
+            return TaskStatus.Running;
         }
+        _unusable = 0;
+        _clickTicks = 15;
+        if (++_clicks > 5) return Fail("container at " + _pos + " does not open");
         return TaskStatus.Running;
     }
 }

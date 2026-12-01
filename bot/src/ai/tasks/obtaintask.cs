@@ -39,7 +39,15 @@ public sealed class ObtainTask : BotTask
     /// a new task for the same item would otherwise try the same failing way all over again.
     /// </summary>
     private void MethodFailed(Brain brain, string why) => brain.Failures.Note(MethodKey(brain), why);
-    private string MethodKey(Brain brain) => Memory.Failures.Area(Key + ":" + _lastMethod, brain.Bot.Level.DimensionName, brain.Feet);
+    private string MethodKey(Brain brain) => MethodKey(brain, _lastMethod);
+    private string MethodKey(Brain brain, string method) => Memory.Failures.Area(Key + ":" + method, brain.Bot.Level.DimensionName, brain.Feet);
+
+    /// <summary>a plan step as the failure memory names it ("Mine:iron_ore", "Craft:stick", "Kill:cow").</summary>
+    public static string MethodOf(PlanNode plan) =>
+        plan.Method + ":" + (plan.Recipe?.Name ?? plan.SourceBlocks?.FirstOrDefault() ?? plan.Mob ?? plan.Chest?.ToString() ?? "");
+
+    /// <summary>furnace jobs further than this are not waited for or walked to (a base left behind, a death far away).</summary>
+    public const double FurnaceJobRadius = 96;
 
     private int Have(Brain b)
     {
@@ -53,10 +61,9 @@ public sealed class ObtainTask : BotTask
     {
         var bot = brain.Bot;
         if (Have(brain) >= _count) return TaskStatus.Done;
-        if (++_replans > 80) return Fail($"gave up on {_item} after many attempts");
 
         // furnaces already working on it? collect what is ready, do something useful while the rest cooks
-        var jobs = bot.Memory.BlocksOf("furnace").Where(f => f.SmeltingCount > 0 && f.SmeltingOutput == _item).ToList();
+        var jobs = bot.Memory.SmeltJobs(_item, bot.Body.Pos, FurnaceJobRadius);
         if (jobs.Count > 0)
         {
             int pending = jobs.Sum(j => j.SmeltingCount);
@@ -78,9 +85,13 @@ public sealed class ObtainTask : BotTask
             }
         }
 
-        // what the furnaces are already cooking counts: only the rest is planned (and mined)
+        // (only real replans count: rounds of waiting for or collecting from a furnace are not attempts)
+        if (++_replans > 80) return Fail($"gave up on {_item} after many attempts");
+        // what the furnaces are already cooking counts: only the rest is planned (and mined). ways that failed here
+        // lately are passed over for the next best one (a failed mine plan made the same mine plan again, three times,
+        // and then the whole item failed while hunting or looting would have worked)
         int cooking = jobs.Sum(j => j.SmeltingCount);
-        _plan = brain.Planner.Plan(_item, Math.Max(Have(brain) + 1, _count - cooking));
+        _plan = brain.Planner.Plan(_item, Math.Max(Have(brain) + 1, _count - cooking), o => brain.Failures.Banned(MethodKey(brain, MethodOf(o))));
         if (!_plan.Possible) return Fail($"don't know how to get {_item}");
         if (_announce && !_said)
         {
@@ -95,7 +106,7 @@ public sealed class ObtainTask : BotTask
     {
         var bot = brain.Bot;
         var inv = bot.Inventory.Inv;
-        _lastMethod = plan.Method + ":" + (plan.Recipe?.Name ?? plan.SourceBlocks?.FirstOrDefault() ?? plan.Mob ?? plan.Chest?.ToString() ?? "");
+        _lastMethod = MethodOf(plan);
         if (brain.Failures.Count(MethodKey(brain)) >= 3)
             return Fail($"{_item}: {plan.Method} keeps failing here ({brain.Failures.Why(MethodKey(brain))})");
 
@@ -161,10 +172,11 @@ public sealed class ObtainTask : BotTask
                 // some of the input in the bag, a furnace and the fuel ready: put that in now and get the rest while
                 // it cooks (instead of all the input first, then all the cooking)
                 int inputHeld = r.Input!.Sum(i => inv.Count(i));
+                bool freeFurnace = Furnaces.FindFree(brain) != null;   // (one search for the whole step)
                 bool inputShort = plan.Needs.Any(n => n.Method != PlanMethod.Have && r.Input!.Contains(n.Item) && inv.Count(n.Item) < n.Target);
                 bool restReady = plan.Needs.All(n => n.Method == PlanMethod.Have || r.Input!.Contains(n.Item) || inv.Count(n.Item) >= n.Target
-                                                     || n.Item == "furnace" && Furnaces.FindFree(brain) != null);
-                if (inputShort && inputHeld >= 4 && restReady && (Furnaces.FindFree(brain) != null || inv.Has("furnace"))
+                                                     || n.Item == "furnace" && freeFurnace);
+                if (inputShort && inputHeld >= 4 && restReady && (freeFurnace || inv.Has("furnace"))
                     && brain.Planner.FuelOnHand() >= inputHeld && _earlyLoads < 4)
                 {
                     _earlyLoads++;
@@ -174,32 +186,23 @@ public sealed class ObtainTask : BotTask
                 foreach (var need in plan.Needs)
                 {
                     if (need.Method == PlanMethod.Have || inv.Count(need.Item) >= need.Target) continue;
-                    if (need.Item == "furnace" && Furnaces.FindFree(brain) != null) continue;
+                    if (need.Item == "furnace" && freeFurnace) continue;
                     Run(new ObtainTask(need.Item, need.Target));
                     return TaskStatus.Running;
                 }
-                if (Furnaces.FindFree(brain) == null && !inv.Has("furnace"))
+                // big batches run in several furnaces side by side (8 cobblestone each saves 10 s per item): each round
+                // loads a share of what is left into a free furnace, and the next round, finding none free, puts up
+                // another one here. 22 raw iron in one furnace was 220 s of standing by it (run 5), in three it is 80
+                if (!freeFurnace && !inv.Has("furnace"))
                 {
                     Run(new ObtainTask("furnace", 1));
                     return TaskStatus.Running;
                 }
-                int pendingNow = bot.Memory.BlocksOf("furnace").Where(f => f.SmeltingCount > 0 && f.SmeltingOutput == _item).Sum(f => f.SmeltingCount);
+                int pendingNow = bot.Memory.PendingSmelt(_item, bot.Body.Pos, FurnaceJobRadius);
                 int count = Math.Min(_count - Have(brain) - pendingNow, r.Input!.Sum(i => inv.Count(i)));
                 if (count <= 0) { MethodFailed(brain, "nothing to smelt"); return TaskStatus.Running; }
-                // big batches: run several furnaces side by side (8 cobblestone each saves 10 s per item). each round
-                // loads a share of what is left into a free furnace and the next round puts up another one: 22 raw
-                // iron in one furnace was 220 s of standing by it (run 5), in three it is 80
                 int wanted = Math.Clamp((int)Math.Ceiling(count / 8.0), 1, 3);
                 int share = (int)Math.Ceiling(count / (double)wanted);
-                if (wanted > 1 && Furnaces.FindFree(brain) == null && !inv.Has("furnace"))
-                {
-                    if (inv.Count("cobblestone") + inv.Count("cobbled_deepslate") >= 8)
-                    {
-                        Run(new ObtainTask("furnace", 1));
-                        return TaskStatus.Running;
-                    }
-                    share = count;
-                }
                 Step(brain, plan, new LoadFurnaceTask(r, Math.Min(count, share)));
                 return TaskStatus.Running;
             }
@@ -240,7 +243,7 @@ public sealed class ObtainTask : BotTask
         return max;
     }
 
-    private int _earlyLoads;
+    private int _earlyLoads, _collectFails;
     /// <summary>the plan step being carried out right now, to compare its real time with the estimate.</summary>
     private (BotTask Task, PlanNode Plan, int StartCount)? _step;
 
@@ -282,6 +285,19 @@ public sealed class ObtainTask : BotTask
     {
         Measure(brain, child, status);
         if (child is LootChestTask) brain.Planner.InvalidateCache();
+        if (child is CollectFurnaceTask cf && status == TaskStatus.Failed)
+        {
+            // a furnace we cannot get to (or that is gone) does not become reachable by trying again: write the job off,
+            // or every round goes back to it (a 90 s walk each, for 80 rounds) and waits on it. a full bag gets a few
+            // more tries (it throws junk out first) before the job is written off too
+            if (cf.Unreachable || ++_collectFails >= 3)
+            {
+                brain.Bot.Memory.ClearSmelt(cf.Furnace);
+                _collectFails = 0;
+            }
+            brain.Debug($"{Name}: collecting from the furnace at {cf.Furnace} failed ({child.FailReason})");
+            return Have(brain) >= _count ? TaskStatus.Done : TaskStatus.Running;
+        }
         if (status == TaskStatus.Failed)
         {
             MethodFailed(brain, child.FailReason);

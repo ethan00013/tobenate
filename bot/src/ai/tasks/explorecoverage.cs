@@ -23,9 +23,12 @@ public static class ExploreCoverage
     /// <summary>every bot explores on its own thread: the map is shared, so every use of it goes through this lock.</summary>
     private static readonly object Gate = new();
 
-    private static HashSet<long> VisitedIn(string dim)
+    /// <summary>one map per server and dimension: bots of one process on different servers do not share ground.</summary>
+    private static string MapKey(Core.Bot bot) => Manage.Coordinator.ServerOf(bot) + "|" + bot.Level.DimensionName;
+
+    private static HashSet<long> VisitedIn(string map)
     {
-        if (!Visited.TryGetValue(dim, out var s)) Visited[dim] = s = new HashSet<long>();
+        if (!Visited.TryGetValue(map, out var s)) Visited[map] = s = new HashSet<long>();
         return s;
     }
 
@@ -35,7 +38,7 @@ public static class ExploreCoverage
         int cx = Mth.Floor(bot.Body.Pos.X) >> 4, cz = Mth.Floor(bot.Body.Pos.Z) >> 4;
         lock (Gate)
         {
-            var s = VisitedIn(bot.Level.DimensionName);
+            var s = VisitedIn(MapKey(bot));
             for (int dx = -2; dx <= 2; dx++)
                 for (int dz = -2; dz <= 2; dz++)
                     s.Add(Key(cx + dx, cz + dz));
@@ -45,7 +48,7 @@ public static class ExploreCoverage
 
     public static bool WasVisited(Core.Bot bot, int cx, int cz)
     {
-        lock (Gate) return VisitedIn(bot.Level.DimensionName).Contains(Key(cx, cz));
+        lock (Gate) return VisitedIn(MapKey(bot)).Contains(Key(cx, cz));
     }
 
     /// <summary>

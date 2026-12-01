@@ -115,7 +115,7 @@ public sealed class CastObsidianTask : BotTask
 {
     private readonly int _target;
     private BlockPos? _lava;
-    private int _phase, _wait, _attempts, _approaches, _scoops;
+    private int _phase, _wait, _explores, _rescoops, _approaches, _scoops;   // (explores and scoop retries counted apart: one counter let three explores eat the scoops)
     private Vec3? _aim;
     private readonly HashSet<BlockPos> _bad = new();
 
@@ -166,7 +166,7 @@ public sealed class CastObsidianTask : BotTask
         // obsidian lying around (natural or from earlier pours)? mine it first
         // only obsidian that no longer touches lava: breaking one that does lets the lava run into the hole and at us
         var obs = bot.Blocks.FindNearest(new[] { "obsidian" }, bot.Body.Pos, 24, 8,
-            (p, st) => st >= 0 && !brain.Failures.BlockBanned(p) && bot.CanEdit(p) && !bot.Memory.ProtectedBlocks().Contains(p)
+            (p, st) => st >= 0 && !brain.Failures.BlockBanned(p) && bot.CanEdit(p) && !bot.Memory.IsProtected(p)
                        && !PathContext.LavaNear(bot.Level, p.X, p.Y, p.Z) && BlockRegistry.Instance.Fluid(bot.Level.GetState(p.X, p.Y - 1, p.Z)) != FluidKind.Lava,
             loadedOnly: true);
         if (obs.Count > 0 && _phase == 0)
@@ -201,7 +201,7 @@ public sealed class CastObsidianTask : BotTask
                     .ThenBy(p => p.DistSqr(bot.Body.Pos)).ToList();
                 if (found.Count == 0)
                 {
-                    if (++_attempts > 3) return Fail("no usable lava pool found");
+                    if (++_explores > 3) return Fail("no usable lava pool found");
                     Run(new ExploreTask(new[] { "lava" }, () => bot.Blocks.FindNearest(new[] { "lava" }, bot.Body.Pos, Constants.LavaPoolRadius, 1,
                         (p, st) => st >= 0 && Fluids.IsSource(st, FluidKind.Lava)).Count > 0));
                     return TaskStatus.Running;
@@ -277,7 +277,7 @@ public sealed class CastObsidianTask : BotTask
             default:
                 if (!inv.Has("water_bucket"))
                 {
-                    if (++_attempts > 6) return Fail("lost the water");
+                    if (++_rescoops > 6) return Fail("lost the water");
                     _phase = 2;   // try scooping again
                     return TaskStatus.Running;
                 }

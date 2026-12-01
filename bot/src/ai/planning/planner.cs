@@ -56,14 +56,23 @@ public sealed class Planner
         _chests = null;
     }
 
-    public PlanNode Plan(string item, int count)
+    /// <summary>
+    /// the best way to have <paramref name="count"/> of <paramref name="item"/>. <paramref name="skip"/> rules out ways
+    /// of getting the item itself (not its ingredients) that failed lately, so the plan moves on to the next best way;
+    /// when every way is ruled out the best of them is returned anyway (the caller's own strike count decides).
+    /// </summary>
+    public PlanNode Plan(string item, int count, Func<PlanNode, bool>? skip = null)
     {
         _memo.Clear();
         _foundCache.Clear();
-        if (_knownFailures != _failures.Version || _knownDim != _bot.Level.DimensionName)
+        _debit.Clear();
+        _skip = skip;
+        _budgetOut = false;
+        // (only block bans change what the cached searches find: entity bans, detours and goal strikes do not)
+        if (_knownFailures != _failures.BlockVersion || _knownDim != _bot.Level.DimensionName)
         {
             _knownCache.Clear();
-            _knownFailures = _failures.Version;
+            _knownFailures = _failures.BlockVersion;
             _knownDim = _bot.Level.DimensionName;
         }
         _have = _bot.Inventory.Inv.Summary(usableOnly: true);
@@ -76,23 +85,66 @@ public sealed class Planner
         _pos = _bot.Body.Pos;
         _budget = 4000;
         if (_chests != null && _chests.Count > 0 && _chests[0].DistSqr(_pos) > 64 * 64) _chests = null;
-        return PlanItem(item, count, 0, new Dictionary<string, int>());
+        var plan = PlanItem(item, count, 0, new Dictionary<string, int>());
+        if (_budgetOut && _bot.Config.Ai.Debug)
+            Log.Info($"[ai] planning {count} {item} ran out of its budget: some ways were not looked at ({(plan.Possible ? plan.Short() : "no plan")})");
+        return plan;
     }
 
-    private int Have(string item) => _have.GetValueOrDefault(item);
+    private Func<PlanNode, bool>? _skip;
+    private bool _budgetOut;
+
+    /// <summary>
+    /// what a craft or smelt being planned has already counted of the bag for an earlier ingredient (the sticks of a
+    /// pickaxe cannot use the planks its head already takes): taken off <see cref="Have"/> while its later ingredients
+    /// are planned.
+    /// </summary>
+    private readonly Dictionary<string, int> _debit = new();
+
+    private int Have(string item) => Math.Max(0, _have.GetValueOrDefault(item) - _debit.GetValueOrDefault(item));
+
+    /// <summary>counts <paramref name="q"/> of the bag's <paramref name="opts"/> as used (the ones held most first); undone by <see cref="Release"/>.</summary>
+    private void Reserve(IEnumerable<string> opts, int q, List<(string Item, int N)> log)
+    {
+        foreach (var o in opts.OrderByDescending(Have))
+        {
+            if (q <= 0) break;
+            int n = Math.Min(q, Have(o));
+            if (n <= 0) break;
+            _debit[o] = _debit.GetValueOrDefault(o) + n;
+            log.Add((o, n));
+            q -= n;
+        }
+    }
+
+    private void Release(List<(string Item, int N)> log)
+    {
+        foreach (var (o, n) in log)
+        {
+            int left = _debit.GetValueOrDefault(o) - n;
+            if (left > 0) _debit[o] = left; else _debit.Remove(o);
+        }
+        log.Clear();
+    }
 
     private PlanNode PlanItem(string item, int count, int depth, Dictionary<string, int> stack)
     {
         int have = Have(item);
-        if (have >= count) return new PlanNode { Item = item, Count = count, Target = count, Method = PlanMethod.Have, Seconds = 0 };
+        // the target is in real bag terms: what a sibling ingredient already counted of the bag comes on top
+        int debit = _debit.GetValueOrDefault(item);
+        if (have >= count) return new PlanNode { Item = item, Count = count, Target = count + debit, Method = PlanMethod.Have, Seconds = 0 };
         int need = count - have;
-        string key = item + "|" + need;
+        // (what is had is part of the key: with part of the bag counted for a sibling the same need is a different plan)
+        string key = item + "|" + need + "|" + have;
         if (_memo.TryGetValue(key, out var cached)) return cached;
         // re-entering an item is fine when less of it is needed (bootstrapping: punch 3 logs to make the axe
         // that cuts the other 61); needing the same or more again would be a real loop
         bool reentry = stack.TryGetValue(item, out int outerNeed);
         if (depth > MaxDepth || (reentry && need >= outerNeed) || --_budget < 0)
-            return new PlanNode { Item = item, Count = need, Method = PlanMethod.Impossible, Seconds = Never };
+        {
+            if (_budget < 0) _budgetOut = true;
+            return new PlanNode { Item = item, Count = need, Method = PlanMethod.Impossible, Seconds = Never, Note = _budget < 0 ? "planning budget ran out" : "" };
+        }
 
         stack[item] = need;
         var options = new List<PlanNode>();
@@ -110,13 +162,22 @@ public sealed class Planner
             if (reentry) stack[item] = outerNeed; else stack.Remove(item);
         }
 
-        PlanNode best = options.Where(o => o.Possible).OrderBy(o => o.Seconds).FirstOrDefault()
+        // the asked item's ways that failed here lately are passed over while another way exists
+        bool skipped = false;
+        var usable = options.Where(o => o.Possible).ToList();
+        if (depth == 0 && _skip != null && usable.Count > 1)
+        {
+            var fresh = usable.Where(o => !_skip(o)).ToList();
+            if (fresh.Count > 0 && fresh.Count < usable.Count) { usable = fresh; skipped = true; }
+        }
+        PlanNode best = usable.OrderBy(o => o.Seconds).FirstOrDefault()
                         ?? new PlanNode { Item = item, Count = need, Method = PlanMethod.Impossible, Seconds = Never, Note = "no known way" };
-        best.Target = count;
+        best.Target = count + debit;
         if (best.Considered.Count == 0)
             foreach (var o in options.OrderBy(o => o.Seconds).Take(4)) best.Considered.Add((o.Short(), o.Seconds));
-        // impossible results may only be impossible from this branch (a loop cut); do not reuse them elsewhere
-        if (best.Possible) _memo[key] = best;
+        // impossible results may only be impossible from this branch (a loop cut); do not reuse them elsewhere (nor a
+        // pick made with failed ways passed over: deeper down the same item is planned without that filter)
+        if (best.Possible && !skipped) _memo[key] = best;
         return best;
     }
 
@@ -211,10 +272,13 @@ public sealed class Planner
             }
             else
             {
+                // none seen: only worth exploring for where it generates (no stone in the nether, no quartz at home)
+                string dim = _bot.Level.DimensionName;
+                if (!blocks.Any(b => Knowledge.NaturalIn(b, dim))) continue;
                 string b0 = blocks[0];
-                if (b0.EndsWith("_ore"))
+                if (b0.EndsWith("_ore") || b0 == "ancient_debris")
                 {
-                    int level = Knowledge.OreLevel(b0.Contains("deepslate") ? b0.Replace("deepslate_", "") : b0);
+                    int level = Knowledge.OreLevel(b0, dim);
                     travel = Math.Abs(_pos.Y - level) * 1.2 + 90 + k * 6;
                 }
                 else travel = 100 + k * 3;
@@ -311,47 +375,57 @@ public sealed class Planner
         foreach (var r in GameData.RecipesFor(item))
         {
             if (!r.IsCrafting || IsReverseRecipe(r)) continue;
-            int times = (int)Math.Ceiling(need / (double)r.Count);
-            double ownCraft = (3 + times * 0.4) * Cal("Craft");
-            double cost = ownCraft;
-            var node = new PlanNode { Item = item, Count = need, Method = PlanMethod.Craft, Recipe = r, Times = times, OwnSeconds = ownCraft, CalKey = "Craft", CalBase = 3 + times * 0.4 };
-            bool ok = true;
-            // ingredient groups: identical option sets share a total
-            foreach (var grp in r.AllIngredients().GroupBy(i => string.Join(",", i)))
-            {
-                var opts = grp.First();
-                int q = grp.Count() * times;
-                int haveTotal = opts.Sum(Have);
-                if (haveTotal >= q) continue;
-                int deficit = q - haveTotal;
-                // evaluate the alternatives: ones we partly have first, then the rest. (it used to look at only the
-                // four shortest names: "oak, birch, acacia, cherry" planks, so in a spruce or jungle forest the bot could
-                // not plan a wooden pickaxe at all: 314 "gear failed: cannot get stone sword" on 2026-11-11, "could not
-                // find oak_log" under it. plans are memoized, a dozen options is cheap)
-                var candidates = opts.OrderByDescending(Have).ThenBy(o => o.Length).Take(Math.Min(opts.Length, 12));
-                PlanNode? bestSub = null;
-                foreach (var o in candidates)
-                {
-                    if (stack.TryGetValue(o, out int sn) && sn <= deficit) continue;
-                    var sub = PlanItem(o, Have(o) + deficit, depth + 1, stack);
-                    if (sub.Possible && (bestSub == null || sub.Seconds < bestSub.Seconds)) bestSub = sub;
-                }
-                if (bestSub == null) { ok = false; break; }
-                cost += bestSub.Seconds;
-                node.Needs.Add(bestSub);
-            }
-            if (!ok) continue;
-            if (r.NeedsTable && !TableNearby() && item != "crafting_table")
-            {
-                var t = PlanItem("crafting_table", 1, depth + 1, stack);
-                if (!t.Possible) continue;
-                cost += t.Seconds + 2;
-                node.Needs.Add(t);
-            }
-            cost -= SharedTravel(node.Needs);
-            node.Seconds = Math.Max(cost, ownCraft);
-            yield return node;
+            var reserved = new List<(string, int)>();
+            PlanNode? node;
+            try { node = CraftWith(r, item, need, depth, stack, reserved); }
+            finally { Release(reserved); }
+            if (node != null) yield return node;
         }
+    }
+
+    /// <summary>one recipe's plan, or null when an ingredient cannot be had. what the bag holds of each ingredient is
+    /// counted as used (<paramref name="reserved"/>) before the next ingredient and the table are planned.</summary>
+    private PlanNode? CraftWith(Recipe r, string item, int need, int depth, Dictionary<string, int> stack, List<(string, int)> reserved)
+    {
+        int times = (int)Math.Ceiling(need / (double)r.Count);
+        double ownCraft = (3 + times * 0.4) * Cal("Craft");
+        double cost = ownCraft;
+        var node = new PlanNode { Item = item, Count = need, Method = PlanMethod.Craft, Recipe = r, Times = times, OwnSeconds = ownCraft, CalKey = "Craft", CalBase = 3 + times * 0.4 };
+        // ingredient groups: identical option sets share a total
+        foreach (var grp in r.AllIngredients().GroupBy(i => string.Join(",", i)))
+        {
+            var opts = grp.First();
+            int q = grp.Count() * times;
+            int haveTotal = opts.Sum(Have);
+            if (haveTotal >= q) { Reserve(opts, q, reserved); continue; }
+            int deficit = q - haveTotal;
+            // evaluate the alternatives: ones we partly have first, then the rest. (it used to look at only the
+            // four shortest names: "oak, birch, acacia, cherry" planks, so in a spruce or jungle forest the bot could
+            // not plan a wooden pickaxe at all: 314 "gear failed: cannot get stone sword" on 2026-11-11, "could not
+            // find oak_log" under it. plans are memoized, a dozen options is cheap)
+            var candidates = opts.OrderByDescending(Have).ThenBy(o => o.Length).Take(Math.Min(opts.Length, 12));
+            PlanNode? bestSub = null;
+            foreach (var o in candidates)
+            {
+                if (stack.TryGetValue(o, out int sn) && sn <= deficit) continue;
+                var sub = PlanItem(o, Have(o) + deficit, depth + 1, stack);
+                if (sub.Possible && (bestSub == null || sub.Seconds < bestSub.Seconds)) bestSub = sub;
+            }
+            if (bestSub == null) return null;
+            cost += bestSub.Seconds;
+            node.Needs.Add(bestSub);
+            Reserve(opts, haveTotal, reserved);   // (all of it goes in; the rest is what the sub plan gets)
+        }
+        if (r.NeedsTable && !TableNearby() && item != "crafting_table")
+        {
+            var t = PlanItem("crafting_table", 1, depth + 1, stack);
+            if (!t.Possible) return null;
+            cost += t.Seconds + 2;
+            node.Needs.Add(t);
+        }
+        cost -= SharedTravel(node.Needs);
+        node.Seconds = Math.Max(cost, ownCraft);
+        return node;
     }
 
     // ------------------------------------------------------------------ smelting
@@ -368,67 +442,86 @@ public sealed class Planner
         foreach (var r in GameData.RecipesFor(item))
         {
             if (r.Kind != RecipeKind.Smelting) continue;
-            int times = (int)Math.Ceiling(need / (double)r.Count);
-            var needs = new List<PlanNode>();
-            // the furnace cooks while the bot does other things (mines the rest, the next item): a big batch costs
-            // mostly the loading and collecting, not the whole cook time in a row
-            double cook = times * r.CookTicks / 20.0;
-            double overlap = times >= 8 ? 0.3 : times >= 3 ? 0.6 : 1.0;
-            double ownSmelt = (4 + times * 0.5) * Cal("Smelt") + cook * overlap;
-            double cost = ownSmelt;
-            // input
-            var opts = r.Input!;
-            int haveIn = opts.Sum(Have);
-            if (haveIn < times)
-            {
-                PlanNode? bestSub = null;
-                foreach (var o in opts.OrderByDescending(Have).Take(4))
-                {
-                    if (stack.TryGetValue(o, out int sn2) && sn2 <= times - haveIn) continue;
-                    var sub = PlanItem(o, Have(o) + (times - haveIn), depth + 1, stack);
-                    if (sub.Possible && (bestSub == null || sub.Seconds < bestSub.Seconds)) bestSub = sub;
-                }
-                if (bestSub == null) continue;
-                cost += bestSub.Seconds;
-                needs.Add(bestSub);
-            }
-            // fuel: coal if we have it, else wood
-            double fuelHave = FuelOnHand(_have);
-            string fuel = "coal";
-            int fuelCount = 0;
-            if (fuelHave < times)
-            {
-                PlanNode? pick = null;
-                foreach (var fuelItem in Knowledge.Coals.Concat(GameData.Tags.Items("planks")).Where(i => Knowledge.FuelValue(i) > 0))
-                {
-                    // enough of this one kind for the whole batch (the fuel slot holds one kind)
-                    double missing = times - Have(fuelItem) * Knowledge.FuelValue(fuelItem);
-                    int units = (int)Math.Ceiling(missing / Knowledge.FuelValue(fuelItem));
-                    var f = PlanItem(fuelItem, Have(fuelItem) + units, depth + 1, stack);
-                    if (f.Possible && (pick == null || f.Seconds < pick.Seconds)) pick = f;
-                }
-                if (pick == null) continue;
-                fuel = pick.Item;
-                fuelCount = pick.Count;
-                cost += pick.Seconds;
-                needs.Add(pick);
-            }
-            if (!FurnaceNearby())
-            {
-                var f = PlanItem("furnace", 1, depth + 1, stack);
-                if (!f.Possible) continue;
-                cost += f.Seconds + 2;
-                needs.Add(f);
-            }
-            cost -= SharedTravel(needs);
-            var node = new PlanNode
-            {
-                Item = item, Count = need, Method = PlanMethod.Smelt, Recipe = r, Times = times, Seconds = Math.Max(cost, ownSmelt),
-                Fuel = fuel, FuelCount = fuelCount, OwnSeconds = ownSmelt, CalKey = "Smelt", CalBase = 4 + times * 0.5
-            };
-            node.Needs.AddRange(needs);
-            yield return node;
+            var reserved = new List<(string, int)>();
+            PlanNode? node;
+            try { node = SmeltWith(r, item, need, depth, stack, reserved); }
+            finally { Release(reserved); }
+            if (node != null) yield return node;
         }
+    }
+
+    /// <summary>fuel kinds worth planning for: coal, planks (made from any log), and the other wood we already carry.</summary>
+    private IEnumerable<string> FuelCandidates() =>
+        Knowledge.Coals.Concat(GameData.Tags.Items("planks"))
+            .Concat(Knowledge.WoodFuels.Where(f => Have(f) > 0))
+            .Where(i => Knowledge.FuelValue(i) > 0).Distinct();
+
+    /// <summary>one smelting recipe's plan, or null. the input held is counted as used before the fuel is planned.</summary>
+    private PlanNode? SmeltWith(Recipe r, string item, int need, int depth, Dictionary<string, int> stack, List<(string, int)> reserved)
+    {
+        int times = (int)Math.Ceiling(need / (double)r.Count);
+        var needs = new List<PlanNode>();
+        // the furnace cooks while the bot does other things (mines the rest, the next item): a big batch costs
+        // mostly the loading and collecting, not the whole cook time in a row
+        double cook = times * r.CookTicks / 20.0;
+        double overlap = times >= 8 ? 0.3 : times >= 3 ? 0.6 : 1.0;
+        double ownSmelt = (4 + times * 0.5) * Cal("Smelt") + cook * overlap;
+        double cost = ownSmelt;
+        // input
+        var opts = r.Input!;
+        int haveIn = opts.Sum(Have);
+        if (haveIn < times)
+        {
+            PlanNode? bestSub = null;
+            // (a dozen alternatives like the crafting side: with four, charcoal from logs found no way in a forest of
+            // the fifth kind of tree)
+            foreach (var o in opts.OrderByDescending(Have).ThenBy(o => o.Length).Take(12))
+            {
+                if (stack.TryGetValue(o, out int sn2) && sn2 <= times - haveIn) continue;
+                var sub = PlanItem(o, Have(o) + (times - haveIn), depth + 1, stack);
+                if (sub.Possible && (bestSub == null || sub.Seconds < bestSub.Seconds)) bestSub = sub;
+            }
+            if (bestSub == null) return null;
+            cost += bestSub.Seconds;
+            needs.Add(bestSub);
+        }
+        Reserve(opts, Math.Min(haveIn, times), reserved);   // (the logs going in are not also the fuel)
+        // fuel: coal if we have it, else wood (the same kinds the furnace loader burns)
+        double fuelHave = Knowledge.BurnableFuels.Select(f => Have(f) * Knowledge.FuelValue(f)).DefaultIfEmpty(0).Max();
+        string fuel = "coal";
+        int fuelCount = 0;
+        if (fuelHave < times)
+        {
+            PlanNode? pick = null;
+            foreach (var fuelItem in FuelCandidates())
+            {
+                // enough of this one kind for the whole batch (the fuel slot holds one kind)
+                double missing = times - Have(fuelItem) * Knowledge.FuelValue(fuelItem);
+                int units = (int)Math.Ceiling(missing / Knowledge.FuelValue(fuelItem));
+                var f = PlanItem(fuelItem, Have(fuelItem) + units, depth + 1, stack);
+                if (f.Possible && (pick == null || f.Seconds < pick.Seconds)) pick = f;
+            }
+            if (pick == null) return null;
+            fuel = pick.Item;
+            fuelCount = pick.Count;
+            cost += pick.Seconds;
+            needs.Add(pick);
+        }
+        if (!FurnaceNearby())
+        {
+            var f = PlanItem("furnace", 1, depth + 1, stack);
+            if (!f.Possible) return null;
+            cost += f.Seconds + 2;
+            needs.Add(f);
+        }
+        cost -= SharedTravel(needs);
+        var node = new PlanNode
+        {
+            Item = item, Count = need, Method = PlanMethod.Smelt, Recipe = r, Times = times, Seconds = Math.Max(cost, ownSmelt),
+            Fuel = fuel, FuelCount = fuelCount, OwnSeconds = ownSmelt, CalKey = "Smelt", CalBase = 4 + times * 0.5
+        };
+        node.Needs.AddRange(needs);
+        return node;
     }
 
     // ------------------------------------------------------------------ mobs
