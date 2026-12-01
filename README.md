@@ -18,6 +18,7 @@ a C# program that speaks the network protocol, simulates player physics tick by 
 
 [Quick start](#quick-start) &nbsp;·&nbsp;
 [Capabilities](#capabilities) &nbsp;·&nbsp;
+[vs Mineflayer](#compared-to-mineflayer) &nbsp;·&nbsp;
 [How it thinks](#how-it-thinks) &nbsp;·&nbsp;
 [Fleet and war](#fleet-and-war) &nbsp;·&nbsp;
 [Dashboard](#dashboard) &nbsp;·&nbsp;
@@ -163,6 +164,35 @@ The measured speeds match vanilla's published figures.
 | Ender pearls | about 20 s per enderman |
 | Ender Dragon with a full kit | all crystals, including caged ones, then 200 to 0 HP in about 4 min |
 | Water bucket clutch | 3 of 3 from 62 to 65 blocks |
+
+---
+
+## Compared to Mineflayer
+
+[Mineflayer](https://github.com/PrismarineJS/mineflayer) is the established JavaScript library for Minecraft bots,
+and the natural point of comparison. The two have different goals: Mineflayer is a general-purpose API you build your own
+bot on, across many versions. tobenate is a complete autonomous player for one version.
+
+| | tobenate | Mineflayer |
+| --- | --- | --- |
+| What it is | A finished autonomous player: give it a goal and it plays | A library and API: you script the behaviour |
+| Language | C# on .NET 10; each bot has its own network thread and tick thread | JavaScript on Node.js |
+| Minecraft versions | 26.3 only | 1.8.8 to 26.1 ([tested versions](https://github.com/PrismarineJS/mineflayer/blob/master/lib/version.js)) |
+| Accounts | Offline-mode servers only | Microsoft accounts and offline mode |
+| Goals and planning | Built in: cost-based planner, `!get`, `!nether`, `!end`, the dragon | Not built in; written by you, with plugins |
+| Pathfinding | Built in: A* with parkour, doors, ladders, dig-through, bridging, pillaring, swimming | Separate plugin ([mineflayer-pathfinder](https://github.com/PrismarineJS/mineflayer-pathfinder)) |
+| Physics | Written against the 26.x client: 26.x step-up from collider heights, supporting-block friction, matching float arithmetic and sine table, potion effects | [prismarine-physics](https://github.com/PrismarineJS/prismarine-physics), shared across all versions: fixed 0.6 step height, potion effects, fluid currents, bubble columns, slime, elytra |
+| Knockback | Hits applied; explosion knockback not yet | Hits and explosion knockback applied |
+| Combat | Built in: cooldowns, crits, bow lead, shield timing, fight-or-flee odds | Primitives (attack, use item); tactics written by you or plugins |
+| Multiple bots | Built-in coordinator: shared sightings, claims, squads, a home, fleet-wide war | Each bot independent; coordination written by you |
+| Dashboard | Built in: fleet control, plan graph, 3D world view | Separate package ([prismarine-viewer](https://github.com/PrismarineJS/prismarine-viewer)) |
+| Ecosystem | New, single project | Mature: large plugin ecosystem, documentation and community |
+
+**Choose Mineflayer** to script your own bot, support many game versions, or join online-mode servers.
+**Choose tobenate** for a ready-made player on 26.3 that plans, fights and finishes the game on its own, with movement modelled on the current client.
+
+<sub>Mineflayer details checked against its source in November 2026: `lib/version.js`, `lib/plugins/physics.js`,
+`lib/plugins/entities.js` and prismarine-physics `index.js`.</sub>
 
 ---
 
