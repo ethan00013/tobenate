@@ -8,9 +8,7 @@ bin/
 obj/
 out/
 bot/state/
-memory/
-memory.last/
-memory_old_*/
+**/bin/**/memory*/
 fleet.json
 intel.json
 home.json

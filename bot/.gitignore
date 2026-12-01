@@ -2,7 +2,7 @@ bin/
 obj/
 out/
 *.log
-memory/
+/memory/
 tools/gamedump/out/
 tools/blockdump/out/
 __pycache__/
