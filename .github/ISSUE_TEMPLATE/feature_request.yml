@@ -1,0 +1,44 @@
+name: Feature request
+description: A new behaviour, command or improvement.
+title: "[Feature] "
+labels: ["enhancement", "triage"]
+body:
+  - type: textarea
+    id: behaviour
+    attributes:
+      label: Behaviour you want
+      description: Describe what the bot should do, the way a player would do it.
+    validations:
+      required: true
+
+  - type: textarea
+    id: why
+    attributes:
+      label: Why it matters
+      description: What problem it solves, or what the bot fails at today without it.
+    validations:
+      required: true
+
+  - type: textarea
+    id: done
+    attributes:
+      label: How we would know it works
+      description: A test, scenario or observable result that shows the feature is done.
+    validations:
+      required: true
+
+  - type: textarea
+    id: mechanics
+    attributes:
+      label: Game mechanics involved
+      description: Relevant game classes, packets or mechanics, if you know them.
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I searched existing issues and this is not a duplicate.
+          required: true
+        - label: This behaviour stays within what a vanilla client can do (no cheats or impossible movement).
+          required: true

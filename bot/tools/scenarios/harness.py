@@ -9,14 +9,33 @@ run:  python bot/tools/scenarios/run.py [name ...]      (no names = all scenario
       python bot/tools/scenarios/run.py --list
 logs: work/scenario/logs/<scenario>.log
 """
-import codecs, os, re, shutil, socket, struct, subprocess, sys, time
+import codecs, os, re, secrets, shutil, socket, struct, subprocess, sys, time
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 SERVER_DIR = os.path.join(ROOT, "work", "scenario")
 LOG_DIR = os.path.join(SERVER_DIR, "logs")
 # (TOBENATE_EXE: test a build in another folder while a long run keeps the Release exe locked)
 BOT_EXE = os.environ.get("TOBENATE_EXE") or os.path.join(ROOT, "bot", "bin", "Release", "net10.0", "tobenate.exe")
-PORT, RCON_PORT, RCON_PASS = 25590, 25597, "<redacted>"   # (fullrun.py uses 25570: scenarios must never touch a live run)
+PORT, RCON_PORT = 25590, 25597   # (fullrun.py uses 25570: scenarios must never touch a live run)
+
+
+def _rcon_pass():
+    """the throwaway server's rcon password: SCENARIO_RCON_PASSWORD, else the one a kept server already uses, else a
+    new random one (never a fixed password in the source)."""
+    env = os.environ.get("SCENARIO_RCON_PASSWORD")
+    if env:
+        return env
+    try:
+        with open(os.path.join(SERVER_DIR, "server.properties"), encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("rcon.password=") and line.strip() != "rcon.password=":
+                    return line.strip().split("=", 1)[1]
+    except OSError:
+        pass
+    return secrets.token_urlsafe(12)
+
+
+RCON_PASS = _rcon_pass()
 
 PROPS = """\
 online-mode=false

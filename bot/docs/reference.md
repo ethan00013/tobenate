@@ -43,7 +43,7 @@ java  -cp tools/blockdump/out;<server-26.3.jar;libraries/*> BlockDump data/block
 ## testing against a server
 
 ```
-cd work/testserver && tail -f /dev/null | java -jar server.jar nogui   # online-mode=false, port 25566, rcon 25576 / <redacted>
+cd work/testserver && tail -f /dev/null | java -jar server.jar nogui   # online-mode=false, port 25566, rcon 25576 (password: rcon.password in its server.properties)
                                                      # (stdin must stay open: the server stops on EOF)
 python tools/dev/rcon.py "op tobenate"
 run.bat --port 25566 --debug

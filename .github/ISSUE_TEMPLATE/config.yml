@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Contributing guide
+    url: https://github.com/ethan00013/tobenate/blob/master/CONTRIBUTING.md
+    about: Read the issue and pull request rules before filing.
+  - name: Security problem
+    url: https://github.com/ethan00013/tobenate/blob/master/.github/SECURITY.md
+    about: Report security problems privately, not as a public issue.
