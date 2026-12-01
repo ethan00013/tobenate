@@ -46,11 +46,18 @@ public sealed class ManagedBot
         lock (_gate)
         {
             Wanted = true;
-            if (Running) return;
+            if (Running && _cts is { IsCancellationRequested: false }) return;
+            // a stop still winding down (Start right after Stop): the new loop starts once the old one is out. returning
+            // here because it was "running" left the bot offline with Wanted set, so the next launch connected it again
+            var previous = _runner;   // (its token source is not disposed: the old loop still reads it)
             _cts = new CancellationTokenSource();
             var ct = _cts.Token;
             _phase = "connecting";
-            _runner = Task.Run(() => RunLoop(ct));
+            _runner = Task.Run(async () =>
+            {
+                if (previous != null) { try { await previous; } catch { /* its own log has it */ } }
+                await RunLoop(ct);
+            });
         }
     }
 
@@ -82,9 +89,12 @@ public sealed class ManagedBot
             Bot = bot;
             _phase = "connecting";
             Since = DateTime.Now;
+            using var session = CancellationTokenSource.CreateLinkedTokenSource(ct);
             try
             {
-                LastReason = await bot.RunAsync();
+                var run = bot.RunAsync(ct);   // (a stop during the connect cancels it)
+                _ = DisconnectWhenStopped(bot, run, ct, session.Token);
+                LastReason = await run;
                 Log.Info("disconnected: " + LastReason);
             }
             catch (Exception e)
@@ -92,6 +102,7 @@ public sealed class ManagedBot
                 LastReason = e.Message;
                 Log.Error("connection failed: " + e.Message);
             }
+            session.Cancel();
             Bot = null;
             Coordinator.Forget(Name);   // its claims, squad place and rest turn are free for the others
             View.Offline(LastReason);
@@ -104,5 +115,21 @@ public sealed class ManagedBot
             catch (OperationCanceledException) { break; }
         }
         _phase = "offline";
+    }
+
+    /// <summary>
+    /// a stop while the bot is still connecting: <see cref="Stop"/>'s Disconnect then is undone by the login that follows
+    /// (it sets the state again), and the bot stayed on until the server dropped it. so once stopped, keep at it until
+    /// the session has really ended. <paramref name="session"/> ends with the session either way.
+    /// </summary>
+    private static async Task DisconnectWhenStopped(Core.Bot bot, Task run, CancellationToken stop, CancellationToken session)
+    {
+        try { await Task.Delay(Timeout.Infinite, session); } catch (OperationCanceledException) { }
+        if (!stop.IsCancellationRequested) return;
+        while (!run.IsCompleted)
+        {
+            bot.Disconnect("stopped from the website");
+            await Task.WhenAny(run, Task.Delay(500));
+        }
     }
 }

@@ -11,31 +11,57 @@ using Tobenate.World;
 namespace Tobenate.Ai;
 
 /// <summary>
-/// chat commands that give the bot work. anyone may use them unless config ai.owners lists who may.
+/// chat commands that give the bot work. anyone may use them unless config ai.owners lists who may, except a player
+/// the fleet is fighting right now (a war or hunt target, or someone who just hit one of us): with no owners set, the
+/// people the war is on could otherwise type "!stop" or "!come" and switch the fleet off or lure it.
 /// numbers and item names can come in either order: "!get 64 oak_log", "!get oak log 64".
 /// </summary>
 public sealed class AiCommands
 {
     private readonly Brain _brain;
-    public AiCommands(Brain brain) => _brain = brain;
+    public AiCommands(Brain brain)
+    {
+        _brain = brain;
+        if (brain.Bot.Config.Ai.Owners.Count == 0 && Interlocked.Exchange(ref _ownersWarned, 1) == 0)
+            Util.Log.Warn("[ai] no owners set (config.json ai.owners): any player may give the bots commands, except the ones the " +
+                          "fleet is fighting. set owners to your own player name(s) so nobody else can; the console and the website always work");
+    }
+
+    private static int _ownersWarned;
 
     public const string Help =
         "!end | !nether | !get <item> [n] | !plan <item> [n] | !mine <block> [n] | !hunt <mob|player|all> [n | x y z] | !food | !craft <item> [n] | " +
         "!attack <player> [fist] | !arena | !come | !follow | !goto x y z | !home | !sethome | !where <thing> | !status | !inv | !drop <item> | !timeline | !stop";
 
-    private bool Allowed(string sender)
+    /// <remarks>
+    /// the console and the website are always allowed (the flag on the message, never the name: on an offline server a
+    /// player can call themselves "console"). listed owners are always allowed, even while the fleet fights them (the
+    /// user sparring with their own bots must still be able to stop them). with no owners listed, anyone but a player the
+    /// fleet is fighting right now (<see cref="Manage.Coordinator.IsFleetEnemy"/>, or one this bot's war is on by name).
+    /// a war on "everyone" does not make every player an enemy here, only the ones it is actually after.
+    /// </remarks>
+    private bool Allowed(ChatMessage m)
     {
-        if (sender == ChatCommands.ConsoleSender) return true;
+        if (m.IsConsole) return true;
+        string sender = m.Sender!;
         var owners = _brain.Bot.Config.Ai.Owners;
-        return owners.Count == 0 || owners.Any(o => o.Equals(sender, StringComparison.OrdinalIgnoreCase));
+        if (owners.Count > 0) return owners.Any(o => o.Equals(sender, StringComparison.OrdinalIgnoreCase));
+        // (not this bot's own !attack / !arena fight: that is someone sparring with it, who must be able to !stop it)
+        if (Manage.Coordinator.IsFleetEnemy(sender) || _brain.Current is War.WarTask w && w.Targets(sender))
+        {
+            if (Manage.Coordinator.FirstToSay("refused " + sender, 60_000))
+                Util.Log.Warn($"[ai] ignoring a command from {sender}: the fleet is fighting them (set ai.owners to trust a player anyway)");
+            return false;
+        }
+        return true;
     }
 
     public void Handle(ChatMessage m)
     {
-        if (m.Sender == null || m.Sender == _brain.Bot.Config.Username) return;
+        if (m.Sender == null || !m.IsConsole && m.Sender == _brain.Bot.Config.Username) return;
         string text = m.Text.Trim().TrimStart('!');
-        if (!Allowed(m.Sender)) return;
-        Run(text, m.Sender);
+        if (!Allowed(m)) return;
+        Run(text, m.Sender, m.IsConsole);
     }
 
     /// <summary>"oak log" / "oak_logs" / "Oak Log" -> oak_log.</summary>
@@ -54,7 +80,6 @@ public sealed class AiCommands
             "cobble" => "cobblestone",
             "iron" => "iron_ingot",
             "gold" => "gold_ingot",
-            "diamonds" => "diamond",
             "steak" => "cooked_beef",
             "pickaxe" => "stone_pickaxe",
             "table" => "crafting_table",
@@ -78,9 +103,10 @@ public sealed class AiCommands
     private void Reply(string s) => _brain.Bot.Chat.Say(s.Length > 250 ? s[..250] : s);
 
     /// <summary>the commands this handler answers (the plain chat commands leave these to it when the ai is on).</summary>
-    public static readonly HashSet<string> Names = new() { "arena", "attack", "blaze", "come", "craft", "drop", "end", "fight", "follow", "food", "get", "goto", "help", "home", "hunt", "inv", "inventory", "kill", "mine", "nether", "obtain", "pearls", "plan", "portal", "portal-home", "pvp", "sethome", "status", "stop", "stronghold", "timeline", "unfollow", "where" };
+    public static readonly HashSet<string> Names = new() { "arena", "attack", "blaze", "come", "craft", "drop", "end", "fight", "follow", "food", "get", "goto", "help", "home", "hunt", "inv", "inventory", "kill", "mine", "nether", "obtain", "pearls", "plan", "portal", "portal-home", "pvp", "sethome", "status", "stop", "stronghold", "timeline", "unfollow", "war", "where" };
 
-    public void Run(string text, string sender)
+    /// <param name="console">from the console / website: there is no player behind it, so "me" means nobody.</param>
+    public void Run(string text, string sender, bool console = false)
     {
         var bot = _brain.Bot;
         var parts = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
@@ -188,8 +214,8 @@ public sealed class AiCommands
                     var unknown = new List<string>();
                     foreach (var a in names)
                     {
-                        string who = a.Equals("me", StringComparison.OrdinalIgnoreCase) ? sender : a;
-                        var pi = bot.Players.GetByName(who);
+                        string who = a.Equals("me", StringComparison.OrdinalIgnoreCase) ? (console ? "" : sender) : a;
+                        var pi = who.Length == 0 ? null : bot.Players.GetByName(who);
                         if (pi == null || pi.Name.Equals(bot.Config.Username, StringComparison.OrdinalIgnoreCase) || Manage.Coordinator.IsMember(pi.Name)) unknown.Add(a);
                         else if (!targets.Contains(pi.Name, StringComparer.OrdinalIgnoreCase)) targets.Add(pi.Name);
                     }
@@ -202,9 +228,10 @@ public sealed class AiCommands
                 }
                 if (args.Length > 0)
                 {
+                    bool meFromConsole = console && args[0].Equals("me", StringComparison.OrdinalIgnoreCase);
                     string who = args[0].Equals("me", StringComparison.OrdinalIgnoreCase) ? sender : args[0];
-                    var pinfo = bot.Players.GetByName(who);
-                    if (pinfo != null && who != ChatCommands.ConsoleSender)
+                    var pinfo = meFromConsole ? null : bot.Players.GetByName(who);
+                    if (pinfo != null)
                     {
                         if (pinfo.Name.Equals(bot.Config.Username, StringComparison.OrdinalIgnoreCase)) { Reply("i'm not hunting myself"); break; }
                         if (Manage.Coordinator.IsMember(pinfo.Name)) { Reply($"{pinfo.Name} is one of us"); break; }
@@ -234,9 +261,10 @@ public sealed class AiCommands
                 // "!attack Steve", "!attack Steve fist", "!attack fist Steve", "!attack me"
                 bool fist = args.Any(a => a.ToLowerInvariant() is "fist" or "fists" or "hand" or "punch");
                 string? who = args.FirstOrDefault(a => a.ToLowerInvariant() is not ("fist" or "fists" or "hand" or "punch" or "weapon" or "best"));
+                bool meFromConsole = console && (who == null || who.Equals("me", StringComparison.OrdinalIgnoreCase));
                 if (who == null || who.Equals("me", StringComparison.OrdinalIgnoreCase)) who = sender;
-                var info = bot.Players.GetByName(who);
-                if (info == null || who == ChatCommands.ConsoleSender) { Reply($"who is {who}?"); break; }
+                var info = meFromConsole ? null : bot.Players.GetByName(who);
+                if (info == null) { Reply($"who is {who}?"); break; }
                 if (info.Name.Equals(bot.Config.Username, StringComparison.OrdinalIgnoreCase)) { Reply("i'm not hitting myself"); break; }
                 if (bot.Entities.PlayerNamed(info.Name) == null) { Reply($"i can't see {info.Name}"); break; }
                 _brain.Start(new AttackTask(info.Name, fist));
@@ -278,8 +306,8 @@ public sealed class AiCommands
 
             case "come":
             {
-                var p = bot.Entities.PlayerNamed(sender);
-                if (p == null) { Reply("i can't see you"); break; }
+                var p = console ? null : bot.Entities.PlayerNamed(sender);
+                if (p == null) { Reply(console ? "come where? from the console: !goto x y z" : "i can't see you"); break; }
                 _brain.Start(new GoToTask(new GoalNear(BlockPos.Of(p.Position), 2), sender));
                 Reply("coming");
                 break;
@@ -287,6 +315,7 @@ public sealed class AiCommands
 
             case "follow":
                 _brain.Cancel();
+                if (args.Length == 0 && console) { Reply("follow whom? !follow <player>"); break; }
                 _brain.FollowPlayer = args.Length > 0 ? args[0] : sender;
                 Reply("following " + _brain.FollowPlayer);
                 break;
@@ -354,7 +383,7 @@ public sealed class AiCommands
                 int slot = bot.Inventory.Inv.FindSlot(item);
                 if (slot >= 0)
                 {
-                    var p = bot.Entities.PlayerNamed(sender);
+                    var p = console ? null : bot.Entities.PlayerNamed(sender);
                     if (p != null) bot.Look.LookAtPoint(p.EyePosition);
                     bot.Inventory.Run("drop", bot.Inventory.DropStack(slot));
                 }

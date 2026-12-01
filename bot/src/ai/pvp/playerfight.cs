@@ -69,6 +69,9 @@ public sealed class PlayerFight
 
     public void Reset()
     {
+        // a draw or a bite of ours still going is let go: Reset used to forget it while the use went on (the gathering
+        // squad resets every tick), a bow held drawn for 4 s with the shield unable to go up meanwhile
+        if (_draw >= 0 || _eatTicks > 0) Bot.Items.StopUse();
         _haveLast = false;
         _lastAttackCount = -1;
         _draw = -1;
@@ -345,13 +348,15 @@ public sealed class PlayerFight
         input = input with { Left = _strafeDir > 0, Right = _strafeDir < 0 };
     }
 
+    private static readonly double[] StrafeSteps = { 0.8, 1.6 };
+
     /// <summary>is the ground one and two blocks to that side solid and not lava (dir 1 = left, -1 = right).</summary>
     private bool SafeSide(int dir)
     {
         var body = Bot.Body;
         double yaw = body.YRot * Math.PI / 180.0;
         double sx = Math.Cos(yaw) * dir, sz = Math.Sin(yaw) * dir;
-        foreach (double k in new[] { 0.8, 1.6 })
+        foreach (double k in StrafeSteps)
         {
             int x = Mth.Floor(body.Pos.X + sx * k), z = Mth.Floor(body.Pos.Z + sz * k);
             int y = Mth.Floor(body.Pos.Y + 0.01);

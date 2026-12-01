@@ -42,6 +42,17 @@ public sealed class Shield
     /// <summary>a projectile flying at us: (where it is, ticks until it arrives), or null.</summary>
     private (Vec3 From, double Ticks)? Incoming()
     {
+        // (once a tick: the reflex asks twice, and every ask goes over everything within 32 blocks)
+        if (_incomingTick == Bot.TickCount) return _incoming;
+        _incomingTick = Bot.TickCount;
+        return _incoming = FindIncoming();
+    }
+
+    private long _incomingTick = -1;
+    private (Vec3 From, double Ticks)? _incoming;
+
+    private (Vec3 From, double Ticks)? FindIncoming()
+    {
         var body = Bot.Body;
         var me = body.Pos.Add(0, 0.9, 0);
         (Vec3, double)? best = null;
@@ -75,7 +86,7 @@ public sealed class Shield
         double bestD = double.MaxValue;
         foreach (var e in Bot.Entities.Within(body.Pos, 32))
         {
-            if (e.Health is >= 0 and <= 0.01f) continue;
+            if (e.IsDead()) continue;
             bool aiming =
                 // (a charged blaze or ghast is not here: it glows for 3 s first, and with a few of them about one always
                 // is, so the shield would never come down. their fireballs are blocked when they actually fly at us)

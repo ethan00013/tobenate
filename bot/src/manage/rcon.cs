@@ -24,16 +24,22 @@ public sealed class Rcon : IDisposable
         {
             for (int attempt = 0; ; attempt++)
             {
+                bool sent = false, reused = false;
                 try
                 {
                     if (_stream == null || _tcp is not { Connected: true } || _key != (host, port, password))
                         Connect(host, port, password, timeoutMs);
+                    else reused = true;
                     int id = Send(TypeCommand, command);
+                    sent = true;
                     return Receive(id, timeoutMs);
                 }
-                catch (Exception) when (attempt == 0)
+                // once more on a fresh connection when the command cannot have run: it never went out, or the connection
+                // kept from before turned out dead (the server restarted). not after a timeout on a live one: the server may
+                // well have run it, and "give" or "fill" ran twice
+                catch (Exception e) when (attempt == 0 && (!sent || reused && !TimedOut(e)))
                 {
-                    Close();   // a dropped connection (server restarted): once more on a fresh one
+                    Close();
                 }
                 catch
                 {
@@ -43,6 +49,9 @@ public sealed class Rcon : IDisposable
             }
         }
     }
+
+    private static bool TimedOut(Exception e) =>
+        e is IOException { InnerException: SocketException { SocketErrorCode: SocketError.TimedOut } } or SocketException { SocketErrorCode: SocketError.TimedOut };
 
     private void Connect(string host, int port, string password, int timeoutMs)
     {

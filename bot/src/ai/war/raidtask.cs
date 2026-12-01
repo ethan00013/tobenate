@@ -62,9 +62,8 @@ public sealed class RaidTask : BotTask
             case 1:
             {
                 // what is here now (they may have built more since anyone of us saw it)
-                var kinds = Coordinator.BaseBlockKinds.Concat(GameData.BlocksById.Where(b => b.Name.EndsWith("_bed") || b.Name.EndsWith("shulker_box")).Select(b => b.Name)).Distinct().ToArray();
                 double r = Constants.BaseRadius + 8;
-                var found = bot.Blocks.FindNearest(kinds, _base.Center, r, 128, loadedOnly: true);
+                var found = bot.Blocks.FindNearest(IntelWatch.Kinds, _base.Center, r, 128, loadedOnly: true);
                 Coordinator.NoteBaseBlocks(server, dim, _base.Center, r,
                     found.Select(p => (p, GameData.BlockName(bot.Level.GetState(p.X, p.Y, p.Z)))), p => bot.Level.HasChunk(p.X, p.Z), p => IntelWatch.Natural(bot, p));
                 long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -136,7 +135,7 @@ public sealed class RaidTask : BotTask
     {
         var bot = brain.Bot;
         string dim = bot.Level.DimensionName.Replace("minecraft:", "");
-        foreach (var e in bot.Entities.Within(bot.Body.Pos, Constants.RaidAbortRange, e => e.IsPlayer && e.Id != bot.Entities.SelfId && e.Health is not (>= 0 and <= 0.01f)))
+        foreach (var e in bot.Entities.Within(bot.Body.Pos, Constants.RaidAbortRange, e => e.IsPlayer && e.Id != bot.Entities.SelfId && !e.IsDead()))
         {
             string name = bot.Entities.NameOf(e);
             if (Coordinator.IsMember(name)) continue;

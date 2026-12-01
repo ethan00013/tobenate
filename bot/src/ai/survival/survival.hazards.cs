@@ -194,8 +194,22 @@ public sealed partial class SurvivalReflexes
         return true;
     }
 
-    private bool IsFire(BlockPos? p) =>
-        p is { } q && GameData.Tags.BlockHas("fire", GameData.BlockName(Bot.Level.GetState(q.X, q.Y, q.Z)));
+    private bool IsFire(BlockPos? p) => p is { } q && IsFireState(Bot.Level.GetState(q.X, q.Y, q.Z));
+
+    private static bool[]? _fireStates;
+
+    /// <summary>is this block state in the fire tag (worked out once per state: PutOutFire asks 75 times a tick)?</summary>
+    private static bool IsFireState(int state)
+    {
+        var a = _fireStates;
+        if (a == null)
+        {
+            a = new bool[BlockRegistry.Instance.StateCount];
+            for (int s = 0; s < a.Length; s++) a[s] = GameData.Tags.BlockHas("fire", GameData.BlockName(s));
+            _fireStates = a;
+        }
+        return (uint)state < (uint)a.Length && a[state];
+    }
 
     private bool LavaWithin(int r)
     {

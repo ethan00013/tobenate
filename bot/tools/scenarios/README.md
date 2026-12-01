@@ -2,7 +2,7 @@
 
 `python bot/tools/scenarios/run.py [name-substring ...]` (`--list` shows them, `--keep` leaves the server running).
 
-Starts its own vanilla server (superflat, ports 25570 / rcon 25577, folder `work/scenario`, fresh world every run, runs
+Starts its own vanilla server (superflat, ports 25590 / rcon 25597 (`fullrun.py` uses 25570 / 25577), folder `work/scenario`, fresh world every run, runs
 on its own so it does not touch the real test server), builds a small arena over rcon, connects the release build
 (`dotnet build -c Release` first), kits the bot out and gives it a console command. A scenario passes when the bot is
 still alive after its time (30-75 s) and its extra check holds. About a minute each instead of a night.

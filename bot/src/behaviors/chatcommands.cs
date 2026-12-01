@@ -63,14 +63,15 @@ public sealed class ChatCommands : IBehavior
 
     private void OnMessage(Bot bot, ChatMessage m)
     {
-        if (m.IsSystem || m.Sender == null || m.Sender == bot.Config.Username) return;
+        if (m.IsSystem || m.Sender == null || !m.IsConsole && m.Sender == bot.Config.Username) return;
         string text = m.Text.Trim();
         if (!text.StartsWith('!')) return;
 
         var parts = text[1..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length == 0) return;
         string cmd = parts[0].ToLowerInvariant();
-        bool console = m.Sender == ConsoleSender;
+        // (the flag, not the name: a player can join an offline server as "console")
+        bool console = m.IsConsole;
         // the ai's own commands are answered there, once (from the console, !inv and !stop also do their test part
         // here: the full slot dump and stopping a test walk)
         if (bot.Brain != null && Ai.AiCommands.Names.Contains(cmd) && !(console && cmd is "inv" or "stop")) return;

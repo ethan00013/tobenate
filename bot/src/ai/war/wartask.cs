@@ -46,6 +46,10 @@ public sealed partial class WarTask : BotTask
     public override string Name => _only == null ? "at war with everyone" : "at war with " + string.Join(", ", _only);
     public override string Describe => Child != null ? $"{Name} > {Child.Describe}" : _job.Length > 0 ? $"{Name} ({_job})" : Name;
     public override string? CombatTarget => _brawlName;
+    /// <summary>is this player one this war was told to fight by name, or the one it is brawling with right now?</summary>
+    public bool Targets(string player) =>
+        _only != null && _only.Contains(player) || _brawlName != null && _brawlName.Equals(player, StringComparison.OrdinalIgnoreCase);
+
     /// <summary>the plan as this bot last read it (website, status).</summary>
     public Coordinator.WarPlan Plan => _plan;
 
@@ -77,7 +81,7 @@ public sealed partial class WarTask : BotTask
         _nextReport = bot.TickCount + 20;
         var inv = bot.Inventory.Inv;
         // (a fight with a mob counts: a bot of the strike swinging at the zombie beside it is still in the strike)
-        bool engaged = _brawlId >= 0 || Child is HuntPlayerTask h && h.Engaged(brain) || brain.Combat.Target is { } ct && !Dead(ct);
+        bool engaged = _brawlId >= 0 || Child is HuntPlayerTask h && h.Engaged(brain) || brain.Combat.Target is { } ct && !ct.IsDead();
         Coordinator.ReportSoldier(new Coordinator.Soldier(Me(brain), Coordinator.ServerOf(bot), Dim(bot), bot.Body.Pos,
             FightModel.Of(inv, bot.Status.Health), WarKit.Readiness(inv), WarKit.Ready(brain), Loadout.HasWeapon(inv),
             brain.Knowledge.FoodPoints(), bot.Status.Health, engaged, Enemies(bot), Environment.TickCount64, OnSurface(bot),
@@ -277,7 +281,7 @@ public sealed partial class WarTask : BotTask
             _brawlId >= 0 || Child is HuntPlayerTask h && h.Engaged(brain), bot.Status.Food, FightModel.Of(bot.Inventory.Inv, bot.Status.Health));
         // (not one that just died: its body stays in sight a second, and a hunt started on it ends at once, every tick)
         var online = _plan.Targets.Where(t => bot.Players.GetByName(t) != null && !Coordinator.DiedAfter(t, Environment.TickCount64 - 5000) && !Coordinator.Unreachable(t)
-                                              && bot.Entities.PlayerNamed(t) is not { Health: >= 0 and <= 0.01f }).ToList();
+                                              && !(bot.Entities.PlayerNamed(t) is { } seenT && seenT.IsDead())).ToList();
         Coordinator.Assign(state, online);   // (keeps us in the allocator: the squads' odds read our kit from it)
         return online.OrderBy(t => Coordinator.Latest(t, dim, 60_000) == null ? 1 : 0)
             .ThenBy(t => Coordinator.LastSeen(t) is { Health: > 0 } s ? s.Health : 20)
@@ -294,13 +298,15 @@ public sealed partial class WarTask : BotTask
         // minutes ("dropping gearing up" sixty times, the kit never got made)
         var bot = brain.Bot;
         string me = Me(brain);
-        bool strike = _plan.Mode is Coordinator.WarMode.Assault or Coordinator.WarMode.Defend && _plan.InStrike(me) && StrikeTarget(brain) != null;
+        // (the strike target worked out once: it was asked twice, and each time it checks in with the allocator)
+        string? strikeTarget = _plan.Mode is Coordinator.WarMode.Assault or Coordinator.WarMode.Defend && _plan.InStrike(me) ? StrikeTarget(brain) : null;
+        bool strike = strikeTarget != null;
         bool raid = _plan.Mode == Coordinator.WarMode.Raid && _plan.IsRaider(me) && _plan.Base != null && bot.TickCount >= _raidRetry;
         bool scout = _plan.IsScout(me) && _plan.ScoutTarget is { } st && Loadout.HasWeapon(bot.Inventory.Inv) && bot.TickCount >= _scoutRetry
                      && bot.Players.GetByName(st) != null;
         return child switch
         {
-            HuntPlayerTask hp => !strike && !hp.Engaged(brain) || strike && !hp.Engaged(brain) && StrikeTarget(brain) is { } t && !t.Equals(hp.Player, StringComparison.OrdinalIgnoreCase),
+            HuntPlayerTask hp => !strike && !hp.Engaged(brain) || strike && !hp.Engaged(brain) && !strikeTarget!.Equals(hp.Player, StringComparison.OrdinalIgnoreCase),
             // (a raid that runs out of things to take turns the plan to build: let it finish its round and bring the loot,
             // it has its own eye out for an owner coming home. only a strike or a scout job takes a raider away)
             RaidTask => !raid && (strike || scout),

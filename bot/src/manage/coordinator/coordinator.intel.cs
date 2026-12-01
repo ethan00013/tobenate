@@ -58,6 +58,8 @@ public static partial class Coordinator
     private static readonly Dictionary<string, Vec3> HeatAt = new(StringComparer.OrdinalIgnoreCase);
     private static readonly object IntelGate = new();
     private const int HeatCell16 = 16;
+    /// <summary>from a heat cell's middle to its corner (half the diagonal of 16 x 16, rounded down): a cell counts when any of it is in range.</summary>
+    private const double CellHalfDiagonal = 11;
     private static bool _intelDirty, _intelLoaded;
     private static long _intelSavedMs;
 
@@ -65,6 +67,13 @@ public static partial class Coordinator
     public static string? IntelFile { get; set; }
 
     private static long UnixMs => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+    /// <summary>the intel of a server's dimension if there is any, without making it (for reads).</summary>
+    private static Intel? IntelIfAny(string server, string dim)
+    {
+        if (!_intelLoaded) LoadIntel();
+        return IntelBy.GetValueOrDefault(server + "|" + dim.Replace("minecraft:", ""));
+    }
 
     private static Intel IntelOf(string server, string dim)
     {
@@ -100,7 +109,7 @@ public static partial class Coordinator
             h.Seconds += dt;
             h.LastMs = now;
             h.ByPlayer[player] = h.ByPlayer.GetValueOrDefault(player) + dt;
-            _intelDirty = true;
+            IntelChanged();
         }
     }
 
@@ -121,7 +130,7 @@ public static partial class Coordinator
                     intel.Own.Add(n);
                     intel.Blocks.Remove(n);
                 }
-            _intelDirty = true;
+            IntelChanged();
         }
     }
 
@@ -151,10 +160,10 @@ public static partial class Coordinator
                 intel.Blocks[p] = intel.Blocks.TryGetValue(p, out var old) && old.Kind == kind
                     ? old with { SeenMs = now, Natural = old.Natural || natural?.Invoke(p) == true }
                     : new BaseBlock(p, kind, now, 0, Natural: natural?.Invoke(p) == true);
-                _intelDirty = true;
+                IntelChanged();
             }
             foreach (var p in intel.Blocks.Keys.ToList())
-                if (!seen.Contains(p) && p.DistSqr(center) <= radius * radius && loaded(p)) { intel.Blocks.Remove(p); _intelDirty = true; }
+                if (!seen.Contains(p) && p.DistSqr(center) <= radius * radius && loaded(p)) { intel.Blocks.Remove(p); IntelChanged(); }
         }
     }
 
@@ -177,7 +186,7 @@ public static partial class Coordinator
             var intel = IntelOf(server, dim);
             if (intel.Own.Contains(pos)) return;
             intel.Blocks[pos] = new BaseBlock(pos, kind, UnixMs, 0, Placed: true);
-            _intelDirty = true;
+            IntelChanged();
         }
     }
 
@@ -198,7 +207,7 @@ public static partial class Coordinator
     /// <summary>a block one of the fleet placed (a bed, a chest, a furnace)?</summary>
     public static bool IsOwnBlock(string server, string dim, BlockPos pos)
     {
-        lock (IntelGate) return IntelOf(server, dim).Own.Contains(pos);
+        lock (IntelGate) return IntelIfAny(server, dim)?.Own.Contains(pos) == true;
     }
 
     /// <summary>a block of a base that is not ours (an enemy's, or one of a village): not ours to sleep in or cook at.</summary>
@@ -206,8 +215,8 @@ public static partial class Coordinator
     {
         lock (IntelGate)
         {
-            var intel = IntelOf(server, dim);
-            return intel.Blocks.ContainsKey(pos) && !intel.Own.Contains(pos);
+            var intel = IntelIfAny(server, dim);
+            return intel != null && intel.Blocks.ContainsKey(pos) && !intel.Own.Contains(pos);
         }
     }
 
@@ -216,9 +225,11 @@ public static partial class Coordinator
     {
         lock (IntelGate)
         {
-            var intel = IntelOf(server, dim);
-            if (intel.Blocks.TryGetValue(pos, out var b)) intel.Blocks[pos] = b with { RaidedMs = UnixMs };
-            _intelDirty = true;
+            if (IntelIfAny(server, dim) is { } intel && intel.Blocks.TryGetValue(pos, out var b))
+            {
+                intel.Blocks[pos] = b with { RaidedMs = UnixMs };
+                IntelChanged();
+            }
         }
     }
 
@@ -227,8 +238,7 @@ public static partial class Coordinator
     {
         lock (IntelGate)
         {
-            IntelOf(server, dim).Blocks.Remove(pos);
-            _intelDirty = true;
+            if (IntelIfAny(server, dim)?.Blocks.Remove(pos) == true) IntelChanged();
         }
     }
 
@@ -238,9 +248,34 @@ public static partial class Coordinator
     /// </summary>
     public static List<EnemyBase> Bases(string server, string dim)
     {
+        // (worked out once per change of the intel, and at most every two seconds for the home it keeps clear of: the
+        // war's plan asked for it four times a second's evaluation, and each time it went over every block and cell)
+        long now = Environment.TickCount64;
         lock (IntelGate)
         {
-            var intel = IntelOf(server, dim);
+            string key = server + "|" + dim.Replace("minecraft:", "");
+            if (BasesCache.TryGetValue(key, out var c) && c.Version == _intelVersion && now - c.At < 2000) return new List<EnemyBase>(c.Bases);
+            var fresh = ComputeBases(server, dim);
+            BasesCache[key] = (_intelVersion, now, fresh);
+            return new List<EnemyBase>(fresh);
+        }
+    }
+
+    private static int _intelVersion;
+    private static readonly Dictionary<string, (int Version, long At, List<EnemyBase> Bases)> BasesCache = new();
+
+    /// <summary>the intel changed: to be saved, and the bases worked out again. under the intel lock.</summary>
+    private static void IntelChanged()
+    {
+        _intelDirty = true;
+        _intelVersion++;
+    }
+
+    private static List<EnemyBase> ComputeBases(string server, string dim)
+    {
+        lock (IntelGate)
+        {
+            if (IntelIfAny(server, dim) is not { } intel) return new List<EnemyBase>();
             double r = Constants.BaseRadius;
             (double Heat, Dictionary<string, double> By, long Last) HeatNear(BlockPos p)
             {
@@ -254,7 +289,7 @@ public static partial class Coordinator
                 {
                     if (!intel.Heat.TryGetValue((cx + dx, cz + dz), out var h)) continue;
                     double mx = (cx + dx) * 16 + 8 - p.X, mz = (cz + dz) * 16 + 8 - p.Z;
-                    if (mx * mx + mz * mz > (r + 11) * (r + 11)) continue;
+                    if (mx * mx + mz * mz > (r + CellHalfDiagonal) * (r + CellHalfDiagonal)) continue;
                     heat += h.Seconds;
                     last = Math.Max(last, h.LastMs);
                     foreach (var (n, s) in h.ByPlayer) by[n] = by.GetValueOrDefault(n) + s;
@@ -293,6 +328,9 @@ public static partial class Coordinator
     private static void LoadIntel()
     {
         _intelLoaded = true;
+        // (read into a table of its own and taken over only when all of it read: a damaged file used to leave half of
+        // it loaded, and the next save wrote that half over the rest)
+        var loaded = new Dictionary<string, Intel>();
         try
         {
             if (IntelFile == null || !File.Exists(IntelFile)) return;
@@ -300,7 +338,7 @@ public static partial class Coordinator
             foreach (var part in doc.RootElement.GetProperty("Parts").EnumerateObject())
             {
                 var intel = new Intel();
-                IntelBy[part.Name] = intel;
+                loaded[part.Name] = intel;
                 var v = part.Value;
                 var byList = v.GetProperty("HeatBy").EnumerateArray().ToList();
                 int i = 0;
@@ -327,9 +365,14 @@ public static partial class Coordinator
                     intel.Own.Add(new BlockPos(a[0], a[1], a[2]));
                 }
             }
+            foreach (var (k, v) in loaded) IntelBy[k] = v;
             Log.Info($"[fleet] war intel loaded: {IntelBy.Sum(kv => kv.Value.Blocks.Count)} base blocks, {IntelBy.Sum(kv => kv.Value.Heat.Count)} warm spots");
         }
-        catch (Exception e) { Log.Warn("[fleet] could not read war intel: " + e.Message); }
+        catch (Exception e)
+        {
+            Log.Warn("[fleet] could not read war intel: " + e.Message);
+            if (IntelFile != null) AtomicFile.QuarantineCorrupt(IntelFile);
+        }
     }
 
     /// <summary>moves intel.json and home.json into <paramref name="folder"/> (a fresh start, a new world).</summary>
@@ -340,9 +383,12 @@ public static partial class Coordinator
         {
             try
             {
-                if (!File.Exists(f)) continue;
-                Directory.CreateDirectory(folder);
-                File.Move(f, Path.Combine(folder, Path.GetFileName(f)), overwrite: true);
+                lock (AtomicFile.LockFor(f))
+                {
+                    if (!File.Exists(f)) continue;
+                    Directory.CreateDirectory(folder);
+                    File.Move(f, Path.Combine(folder, Path.GetFileName(f)), overwrite: true);
+                }
             }
             catch (Exception e) { Log.Warn($"[fleet] could not put {Path.GetFileName(f)} away: {e.Message}"); }
         }
@@ -357,16 +403,58 @@ public static partial class Coordinator
             IntelBy.Clear();
             HeatSeen.Clear();
             HeatAt.Clear();
+            RaidClaims.Clear();
+            BasesCache.Clear();
+            _intelVersion++;
             _intelLoaded = true;
             _intelDirty = false;
         }
         lock (HomeGate)
         {
             HomesBy.Clear();
+            Roles.Clear();
             _homesLoaded = true;
             _homesDirty = false;
         }
         Seen.Clear();
+        // everything else that is a place in the old world (only what players carry, their kit and hits, outlives it). the
+        // portals and the fortress were kept, and the bots of the new world walked to where the old world's portal was
+        Places.Clear();
+        Calls.Clear();
+        BlockClaims.Clear();
+        MobClaims.Clear();
+        Headings.Clear();
+        Swings.Clear();
+        lock (OutOfReach) OutOfReach.Clear();
+        lock (WarGate)
+        {
+            Wars.Clear();
+            Soldiers.Clear();
+        }
+        lock (HuntGate)
+        {
+            Squads.Clear();
+            Groups.Clear();
+            _allocatedAt = 0;
+        }
+        lock (AnimalGate)
+        {
+            Animals.Clear();
+            AnimalClaims.Clear();
+            NoWays.Clear();
+            FedUntil.Clear();
+        }
+        lock (PileGate)
+        {
+            Piles.Clear();
+            PileClaims.Clear();
+            PileBids.Clear();
+        }
+        lock (KitGate)
+        {
+            Kits.Clear();
+            Gifts.Clear();
+        }
     }
 
     /// <summary>writes the intel out when it changed (at most once a minute; any bot's tick may call it).</summary>
@@ -376,21 +464,30 @@ public static partial class Coordinator
         if (file == null) return;
         SaveHomes();
         long now = UnixMs;
-        string json;
-        lock (IntelGate)
+        // the snapshot and the write under the file's lock: two bots saving at once wrote out of order (an older snapshot
+        // last), or one failed on the file in use with its changes already marked saved
+        lock (AtomicFile.LockFor(file))
         {
-            if (!_intelDirty || !force && now - _intelSavedMs < 60_000) return;
-            _intelDirty = false;
-            _intelSavedMs = now;
-            var parts = IntelBy.ToDictionary(kv => kv.Key, kv => new IntelPart(
-                kv.Value.Heat.Select(h => new[] { h.Key.Item1, h.Key.Item2, Math.Round(h.Value.Seconds, 1), (double)h.Value.LastMs }).ToList(),
-                kv.Value.Heat.Select(h => h.Value.ByPlayer.SelectMany(p => new[] { p.Key, p.Value.ToString("F1", System.Globalization.CultureInfo.InvariantCulture) }).ToArray()).ToList(),
-                kv.Value.Blocks.Values.Select(b => new object[] { b.Pos.X, b.Pos.Y, b.Pos.Z, b.Kind, b.SeenMs, b.RaidedMs, b.Placed ? 1 : 0, b.Natural ? 1 : 0 }).ToList(),
-                kv.Value.Own.Select(p => new[] { p.X, p.Y, p.Z }).ToList()));
-            json = JsonSerializer.Serialize(new IntelDto(parts));
+            string json;
+            lock (IntelGate)
+            {
+                if (!_intelDirty || !force && now - _intelSavedMs < 60_000) return;
+                _intelDirty = false;
+                _intelSavedMs = now;
+                var parts = IntelBy.ToDictionary(kv => kv.Key, kv => new IntelPart(
+                    kv.Value.Heat.Select(h => new[] { h.Key.Item1, h.Key.Item2, Math.Round(h.Value.Seconds, 1), (double)h.Value.LastMs }).ToList(),
+                    kv.Value.Heat.Select(h => h.Value.ByPlayer.SelectMany(p => new[] { p.Key, p.Value.ToString("F1", System.Globalization.CultureInfo.InvariantCulture) }).ToArray()).ToList(),
+                    kv.Value.Blocks.Values.Select(b => new object[] { b.Pos.X, b.Pos.Y, b.Pos.Z, b.Kind, b.SeenMs, b.RaidedMs, b.Placed ? 1 : 0, b.Natural ? 1 : 0 }).ToList(),
+                    kv.Value.Own.Select(p => new[] { p.X, p.Y, p.Z }).ToList()));
+                json = JsonSerializer.Serialize(new IntelDto(parts));
+            }
+            try { AtomicFile.WriteAllText(file, json); }
+            catch (Exception e)
+            {
+                lock (IntelGate) _intelDirty = true;   // (saved again next time)
+                Log.Warn("[fleet] could not save war intel: " + e.Message);
+            }
         }
-        try { Directory.CreateDirectory(Path.GetDirectoryName(file)!); File.WriteAllText(file, json); }
-        catch (Exception e) { Log.Warn("[fleet] could not save war intel: " + e.Message); }
     }
 
     // ------------------------------------------------------------------ raid claims
@@ -404,6 +501,9 @@ public static partial class Coordinator
         lock (IntelGate)
         {
             if (RaidClaims.TryGetValue(p, out var c) && c.Until > now && !c.Bot.Equals(bot, StringComparison.OrdinalIgnoreCase)) return false;
+            // (claims run out after 30 s; the run-out ones are dropped once there are a few, they were kept for good)
+            if (RaidClaims.Count > 64)
+                foreach (var k in RaidClaims.Where(kv => kv.Value.Until <= now).Select(kv => kv.Key).ToList()) RaidClaims.Remove(k);
             RaidClaims[p] = (bot, now + 30_000);
             return true;
         }

@@ -21,7 +21,7 @@ public sealed class FarmTask : BotTask
 {
     private readonly BlockPos _home;
     private int _phase, _work, _tries;
-    private BlockPos? _water, _stand;
+    private BlockPos? _water;
     private readonly List<BlockPos> _cells = new();
     private BlockPos? _target;
     private int _targetTicks;

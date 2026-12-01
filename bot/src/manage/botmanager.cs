@@ -25,6 +25,7 @@ public sealed class CreateSpec
 public sealed partial class BotManager
 {
     private readonly object _gate = new();
+    private readonly object _createGate = new();
     private readonly List<ManagedBot> _bots = new();
     private readonly BotConfig _template;
     private readonly string _file;
@@ -61,27 +62,32 @@ public sealed partial class BotManager
         for (int i = 1; i <= count; i++)
             names.Add(count == 1 ? baseName : baseName + i);
 
-        foreach (var n in names)
-        {
-            if (!NameRule().IsMatch(n)) return (new(), $"\"{n}\" is not a valid minecraft name (3 to 16 letters, digits or _)");
-            if (Get(n) != null) return (new(), $"a bot called {n} already exists");
-        }
-
         var made = new List<string>();
-        foreach (var n in names)
+        // (the check and the adding in one step: two requests from the page at once both passed the check and made the
+        // same bot twice)
+        lock (_createGate)
         {
-            var cfg = Clone(_template);
-            cfg.Username = n;
-            if (!string.IsNullOrWhiteSpace(spec.Host)) cfg.Host = spec.Host.Trim();
-            if (spec.Port is > 0 and < 65536) cfg.Port = spec.Port.Value;
-            if (spec.ViewDistance is >= 2 and <= 32) cfg.ViewDistance = spec.ViewDistance.Value;
-            if (!string.IsNullOrWhiteSpace(spec.AutoGoal)) cfg.Ai.AutoGoal = spec.AutoGoal.Trim().TrimStart('!');
-            if (!string.IsNullOrWhiteSpace(spec.GearProfile)) cfg.Ai.GearProfile = spec.GearProfile;
-            Add(new ManagedBot(cfg));
-            made.Add(n);
+            foreach (var n in names)
+            {
+                if (!NameRule().IsMatch(n)) return (new(), $"\"{n}\" is not a valid minecraft name (3 to 16 letters, digits or _)");
+                if (Get(n) != null) return (new(), $"a bot called {n} already exists");
+            }
+
+            foreach (var n in names)
+            {
+                var cfg = Clone(_template);
+                cfg.Username = n;
+                if (!string.IsNullOrWhiteSpace(spec.Host)) cfg.Host = spec.Host.Trim();
+                if (spec.Port is > 0 and < 65536) cfg.Port = spec.Port.Value;
+                if (spec.ViewDistance is >= 2 and <= 32) cfg.ViewDistance = spec.ViewDistance.Value;
+                if (!string.IsNullOrWhiteSpace(spec.AutoGoal)) cfg.Ai.AutoGoal = spec.AutoGoal.Trim().TrimStart('!');
+                if (!string.IsNullOrWhiteSpace(spec.GearProfile)) cfg.Ai.GearProfile = spec.GearProfile;
+                Add(new ManagedBot(cfg));
+                made.Add(n);
+            }
         }
         Save();
-        if (spec.Start) _ = StartMany(made);
+        if (spec.Start) Observe(StartMany(made), "starting the new bots");
         return (made, null);
     }
 
@@ -124,6 +130,24 @@ public sealed partial class BotManager
         catch (Exception e) { Log.Error("starting bots failed: " + e.Message); }   // (callers fire and forget)
     }
 
+    /// <summary>until none of these bots runs any more (its connection closed, its memory saved), or the time is up. true when all stopped.</summary>
+    public async Task<bool> WaitStopped(IEnumerable<string> names, TimeSpan limit)
+    {
+        var list = names.Select(Get).Where(b => b != null).Cast<ManagedBot>().ToList();
+        var until = DateTime.UtcNow + limit;
+        while (list.Any(b => b.Running))
+        {
+            if (DateTime.UtcNow > until) return false;
+            await Task.Delay(250);
+        }
+        return true;
+    }
+
+    /// <summary>a task nobody waits for: its failure is logged instead of lost.</summary>
+    private static void Observe(Task task, string what) =>
+        task.ContinueWith(t => Log.Error($"{what} failed: {t.Exception?.GetBaseException().Message}"),
+            CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+
     public void StopMany(IEnumerable<string> names)
     {
         foreach (var n in names.ToArray()) Get(n)?.Stop();
@@ -159,14 +183,19 @@ public sealed partial class BotManager
     {
         try
         {
-            var saved = new SavedFleet();
-            foreach (var b in All)
-                saved.Bots.Add(new SavedBot
-                {
-                    Name = b.Name, Host = b.Config.Host, Port = b.Config.Port, ViewDistance = b.Config.ViewDistance,
-                    AutoGoal = b.Config.Ai.AutoGoal, GearProfile = b.Config.Ai.GearProfile, Wanted = b.Wanted,
-                });
-            lock (_file) File.WriteAllText(_file, JsonSerializer.Serialize(saved, Json));
+            // (the snapshot and the write under the file's lock, crash safe: saves from several threads land in order and
+            // never write an older list last)
+            lock (AtomicFile.LockFor(_file))
+            {
+                var saved = new SavedFleet();
+                foreach (var b in All)
+                    saved.Bots.Add(new SavedBot
+                    {
+                        Name = b.Name, Host = b.Config.Host, Port = b.Config.Port, ViewDistance = b.Config.ViewDistance,
+                        AutoGoal = b.Config.Ai.AutoGoal, GearProfile = b.Config.Ai.GearProfile, Wanted = b.Wanted,
+                    });
+                AtomicFile.WriteAllText(_file, JsonSerializer.Serialize(saved, Json));
+            }
         }
         catch (Exception e) { Log.Warn("could not save the fleet: " + e.Message); }
     }
@@ -176,7 +205,11 @@ public sealed partial class BotManager
     {
         SavedFleet? saved = null;
         try { if (File.Exists(_file)) saved = JsonSerializer.Deserialize<SavedFleet>(File.ReadAllText(_file), Json); }
-        catch (Exception e) { Log.Warn("could not read the saved fleet: " + e.Message); }
+        catch (Exception e)
+        {
+            Log.Warn("could not read the saved fleet: " + e.Message);
+            AtomicFile.QuarantineCorrupt(_file);   // (kept as fleet.json.bad: the next save would overwrite the list)
+        }
         if (saved == null) return;
 
         var wanted = new List<string>();
@@ -193,7 +226,7 @@ public sealed partial class BotManager
             Add(new ManagedBot(cfg));
             if (s.Wanted) wanted.Add(s.Name);
         }
-        if (reconnect && wanted.Count > 0) _ = StartMany(wanted);
+        if (reconnect && wanted.Count > 0) Observe(StartMany(wanted), "reconnecting the saved bots");
     }
 
     private static BotConfig Clone(BotConfig c) => JsonSerializer.Deserialize<BotConfig>(JsonSerializer.Serialize(c))!;

@@ -109,6 +109,10 @@ public static partial class Coordinator
     private static void Allocate(long now)
     {
         _allocatedAt = now;
+        // squads nobody reports to any more (Prune empties them but leaves them in the table): every target ever hunted
+        // stayed in it for the whole run
+        foreach (var (t, sq) in Squads.ToArray())
+            if (sq.Members.Values.All(m => now - m.Beat > BeatTimeoutMs)) Squads.Remove(t);
         var hunters = Hunters.Values.ToList();
         var targets = hunters.SelectMany(h => h.Candidates).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         if (targets.Count == 0)

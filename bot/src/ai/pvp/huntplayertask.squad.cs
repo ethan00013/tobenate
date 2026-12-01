@@ -70,7 +70,7 @@ public sealed partial class HuntPlayerTask
         if (_mateId >= 0)
         {
             var held = bot.Entities.Get(_mateId);
-            if (held != null && held.Health is >= 0 and <= 0.01f)
+            if (held != null && held.IsDead())
             {
                 string dead = bot.Entities.NameOf(held);
                 Coordinator.NoteDeath(dead);
@@ -90,7 +90,7 @@ public sealed partial class HuntPlayerTask
         var mates = new HashSet<string>(Coordinator.MatesOf(_player), StringComparer.OrdinalIgnoreCase);
         TrackedEntity? best = null;
         double bestD = double.MaxValue;
-        foreach (var e in bot.Entities.Within(me, 7, e => e.IsPlayer && e.Health is not (>= 0 and <= 0.01f)))
+        foreach (var e in bot.Entities.Within(me, 7, e => e.IsPlayer && !e.IsDead()))
         {
             string name = bot.Entities.NameOf(e);
             if (name.Equals(_player, StringComparison.OrdinalIgnoreCase) || !AlsoFight(name)) continue;

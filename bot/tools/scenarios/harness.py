@@ -9,7 +9,7 @@ run:  python bot/tools/scenarios/run.py [name ...]      (no names = all scenario
       python bot/tools/scenarios/run.py --list
 logs: work/scenario/logs/<scenario>.log
 """
-import os, re, shutil, socket, struct, subprocess, sys, time
+import codecs, os, re, shutil, socket, struct, subprocess, sys, time
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 SERVER_DIR = os.path.join(ROOT, "work", "scenario")
@@ -52,13 +52,18 @@ class Rcon:
         b = body.encode() + b"\x00\x00"
         return struct.pack("<iii", len(b) + 8, self.n, t) + b
 
-    def _recv(self):
-        raw = self.s.recv(4)
-        n = struct.unpack("<i", raw)[0]
+    def _exactly(self, n):
         data = b""
         while len(data) < n:
-            data += self.s.recv(n - len(data))
-        return data[8:-2].decode(errors="replace")
+            chunk = self.s.recv(n - len(data))
+            if not chunk:   # (closed: an OSError, so cmd() reconnects; a short read used to end in struct.error)
+                raise ConnectionError("rcon connection closed")
+            data += chunk
+        return data
+
+    def _recv(self):
+        n = struct.unpack("<i", self._exactly(4))[0]
+        return self._exactly(n)[8:-2].decode(errors="replace")
 
     def connect(self, tries=60):
         for _ in range(tries):
@@ -85,6 +90,19 @@ class Rcon:
         return out[-1] if len(out) == 1 else out
 
 
+def warn_if_stale():
+    """the scenarios run the built exe: say so when a source file is newer than it (a run that tests yesterday's bot)."""
+    if not os.path.isfile(BOT_EXE):
+        print(f"WARNING: {BOT_EXE} does not exist: dotnet build -c Release first", flush=True)
+        return
+    built = os.path.getmtime(BOT_EXE)
+    src = os.path.join(ROOT, "bot", "src")
+    newer = [os.path.join(d, f) for d, _, fs in os.walk(src) for f in fs if f.endswith(".cs") and os.path.getmtime(os.path.join(d, f)) > built]
+    if newer:
+        print(f"WARNING: {len(newer)} source file(s) are newer than {os.path.basename(BOT_EXE)} "
+              f"(e.g. {os.path.relpath(newer[0], src)}): dotnet build -c Release first", flush=True)
+
+
 class Server:
     def __init__(self, fresh=True):
         self.fresh = fresh
@@ -92,6 +110,7 @@ class Server:
         self.rcon = Rcon()
 
     def start(self):
+        warn_if_stale()
         os.makedirs(LOG_DIR, exist_ok=True)
         if self.fresh and os.path.isdir(os.path.join(SERVER_DIR, "world")):
             shutil.rmtree(os.path.join(SERVER_DIR, "world"))
@@ -134,7 +153,10 @@ class Bot:
         self.name = name
         self.path = os.path.join(LOG_DIR, logname + ".log")
         self.log = open(self.path, "w", encoding="utf-8", errors="replace")
-        self.proc = subprocess.Popen([exe or BOT_EXE, "--port", str(PORT), "--name", name, "--web-port", str(Bot._web), "--ai-debug", "--no-restore", "--fleet", os.path.join(SERVER_DIR, "fleet.json")] + os.environ.get("TOBENATE_ARGS", "").split(),
+        self._read = 0          # how far text() has read the log
+        self._text = ""
+        self._dec = codecs.getincrementaldecoder("utf-8")(errors="replace")   # (a character cut in two waits for its rest)
+        self.proc = subprocess.Popen([exe or BOT_EXE, "--port", str(PORT), "--name", name, "--web-port", str(Bot._web), "--ai-debug", "--no-restore", "--fleet", os.path.join(SERVER_DIR, "fleet.json"), "--state", SERVER_DIR] + os.environ.get("TOBENATE_ARGS", "").split(),
                                      stdin=subprocess.PIPE, stdout=self.log, stderr=subprocess.STDOUT, text=True)
 
     def say(self, line):
@@ -142,9 +164,15 @@ class Bot:
         self.proc.stdin.flush()
 
     def text(self):
+        """the whole log so far. only what was added since the last call is read (it was the whole file every half second)."""
         self.log.flush()
-        with open(self.path, encoding="utf-8", errors="replace") as f:
-            return f.read()
+        with open(self.path, "rb") as f:
+            f.seek(self._read)
+            more = f.read()
+        if more:
+            self._read += len(more)
+            self._text += self._dec.decode(more)
+        return self._text
 
     def wait_for(self, pattern, timeout):
         end = time.time() + timeout
@@ -219,7 +247,7 @@ class Ctx:
         self.r(f"effect give {self.name} instant_health 1 10 true")
         time.sleep(0.5)
         if hp < 20:
-            self.r(f"effect give {self.name} instant_damage 1 0 true")  # 3 hp per level 0 hit
+            self.r(f"effect give {self.name} instant_damage 1 0 true")  # 6 hp per level 0 hit
             n = max(0, round((20 - hp) / 6) - 1)
             for _ in range(n):
                 self.r(f"effect give {self.name} instant_damage 1 0 true")
@@ -244,7 +272,7 @@ def run_scenario(srv, sc, idx):
     r("kill @e[type=!player]")
     logname = sc["name"]
     # the bot remembers furnaces, failures and bans per server + name: a scenario must not start with the last one's
-    mem = os.path.join(os.path.dirname(BOT_EXE), "memory", f"127.0.0.1_{PORT}_{name}.json")
+    mem = os.path.join(SERVER_DIR, "memory", f"127.0.0.1_{PORT}_{name}.json")   # (--state SERVER_DIR)
     if os.path.exists(mem):
         os.remove(mem)
     bot = Bot(name, logname)

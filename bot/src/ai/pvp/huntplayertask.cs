@@ -29,6 +29,7 @@ public sealed partial class HuntPlayerTask : BotTask
     private int _waypointAge, _ring, _spoke, _searchTicks;
     private bool _announcedSearch, _seenOnce;
     private int _fallbackTicks;
+    private (int X, int Z) _fallbackFor;  // the goal column the straight walk is for
     private Vec3 _motion;                  // how they were moving the last tick we saw them
     private long _lostAt = -1;             // tick we lost sight of them (-1 while in sight)
     private double? _headingYaw;           // direction (radians, atan2 z/x) they were walking when they left view
@@ -265,7 +266,7 @@ public sealed partial class HuntPlayerTask : BotTask
         _waypoint = null;
         _announcedSearch = false;
 
-        if (target.Health is >= 0 and <= 0.01f)
+        if (target.IsDead())
         {
             Coordinator.NoteDeath(_player);   // (a fleet hunt of named players counts it, whoever got them)
             // only claim it when we were really hitting them just now (people also die to falls, mobs and each other)

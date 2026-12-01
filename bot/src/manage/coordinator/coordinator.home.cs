@@ -38,9 +38,16 @@ public static partial class Coordinator
         return h;
     }
 
+    /// <summary>the server's home state if it has one, without making one (every read used to add an empty entry).</summary>
+    private static HomeState? HomeIfAny(string server)
+    {
+        if (!_homesLoaded) LoadHomes();
+        return HomesBy.GetValueOrDefault(server);
+    }
+
     public static FleetHome? HomeOf(string server)
     {
-        lock (HomeGate) return HomeStateOf(server).Home;
+        lock (HomeGate) return HomeIfAny(server)?.Home;
     }
 
     /// <summary>founds the home here unless there is one already (the first proposal wins). returns the home.</summary>
@@ -77,7 +84,7 @@ public static partial class Coordinator
     /// <summary>when the home was last given up (unix ms; 0 never): a home is not moved again and again.</summary>
     public static long HomeAbandonedMs(string server)
     {
-        lock (HomeGate) return HomeStateOf(server).AbandonedMs;
+        lock (HomeGate) return HomeIfAny(server)?.AbandonedMs ?? 0;
     }
 
     // ------------------------------------------------------------------ the hideout: the home's room underground
@@ -85,13 +92,13 @@ public static partial class Coordinator
     /// <summary>no hideout yet, and the tries are not used up.</summary>
     public static bool HideoutWorthTrying(string server)
     {
-        lock (HomeGate) { var h = HomeStateOf(server); return h.Home != null && h.Hideout == null && h.HideoutFails < Constants.HideoutTries; }
+        lock (HomeGate) { var h = HomeIfAny(server); return h?.Home != null && h.Hideout == null && h.HideoutFails < Constants.HideoutTries; }
     }
 
     /// <summary>the room is dug (the home is in it now).</summary>
     public static bool HasHideout(string server)
     {
-        lock (HomeGate) return HomeStateOf(server).Hideout != null;
+        lock (HomeGate) return HomeIfAny(server)?.Hideout != null;
     }
 
     /// <summary>
@@ -102,8 +109,8 @@ public static partial class Coordinator
     {
         lock (HomeGate)
         {
-            var h = HomeStateOf(server);
-            if (h.Home == null) return false;
+            var h = HomeIfAny(server);
+            if (h?.Home == null) return false;
             return h.Hideout != null || h.HideoutFails >= Constants.HideoutTries || UnixMs - h.Home.FoundedMs > Constants.HideoutWaitMs;
         }
     }
@@ -113,8 +120,8 @@ public static partial class Coordinator
     {
         lock (HomeGate)
         {
-            var h = HomeStateOf(server);
-            if (h.Home == null) return;
+            var h = HomeIfAny(server);
+            if (h?.Home == null) return;
             h.Hideout = room;
             h.Home = h.Home with { Pos = room };
             _homesDirty = true;
@@ -148,7 +155,7 @@ public static partial class Coordinator
     {
         lock (HomeGate)
         {
-            HomeStateOf(server).Stash.Remove(chest);
+            HomeIfAny(server)?.Stash.Remove(chest);
             _homesDirty = true;
         }
     }
@@ -156,13 +163,13 @@ public static partial class Coordinator
     /// <summary>the stash chests, with what each held last time (copies).</summary>
     public static List<(BlockPos Pos, Dictionary<string, int> Contents)> StashChests(string server)
     {
-        lock (HomeGate) return HomeStateOf(server).Stash.Select(kv => (kv.Key, new Dictionary<string, int>(kv.Value))).ToList();
+        lock (HomeGate) return HomeIfAny(server) is { } h ? h.Stash.Select(kv => (kv.Key, new Dictionary<string, int>(kv.Value))).ToList() : new();
     }
 
     /// <summary>how many of these items the stash holds altogether (as last seen).</summary>
     public static int StashHolding(string server, params string[] items)
     {
-        lock (HomeGate) return HomeStateOf(server).Stash.Values.Sum(c => items.Sum(i => c.GetValueOrDefault(i)));
+        lock (HomeGate) return HomeIfAny(server)?.Stash.Values.Sum(c => items.Sum(i => c.GetValueOrDefault(i))) ?? 0;
     }
 
     public static void NoteBed(string server, string bot, BlockPos bed)
@@ -176,14 +183,14 @@ public static partial class Coordinator
 
     public static BlockPos? BedOf(string server, string bot)
     {
-        lock (HomeGate) return HomeStateOf(server).Beds.TryGetValue(bot, out var b) ? b : null;
+        lock (HomeGate) return HomeIfAny(server) is { } h && h.Beds.TryGetValue(bot, out var b) ? b : null;
     }
 
     public static void ForgetBed(string server, string bot)
     {
         lock (HomeGate)
         {
-            HomeStateOf(server).Beds.Remove(bot);
+            HomeIfAny(server)?.Beds.Remove(bot);
             _homesDirty = true;
         }
     }
@@ -191,13 +198,13 @@ public static partial class Coordinator
     /// <summary>every bed of ours on this server (for the website, and not to put two on one spot).</summary>
     public static Dictionary<string, BlockPos> Beds(string server)
     {
-        lock (HomeGate) return new Dictionary<string, BlockPos>(HomeStateOf(server).Beds, StringComparer.OrdinalIgnoreCase);
+        lock (HomeGate) return HomeIfAny(server) is { } h ? new Dictionary<string, BlockPos>(h.Beds, StringComparer.OrdinalIgnoreCase) : new(StringComparer.OrdinalIgnoreCase);
     }
 
     /// <summary>the water block the fleet's farm is round, or null.</summary>
     public static BlockPos? FarmWater(string server)
     {
-        lock (HomeGate) return HomeStateOf(server).FarmWater;
+        lock (HomeGate) return HomeIfAny(server)?.FarmWater;
     }
 
     public static void NoteFarm(string server, BlockPos water)
@@ -238,6 +245,8 @@ public static partial class Coordinator
     private static void LoadHomes()
     {
         _homesLoaded = true;
+        // (read into a table of its own, taken over only when the whole file read)
+        var loaded = new Dictionary<string, HomeState>();
         try
         {
             if (HomeFile is not { } f || !File.Exists(f)) return;
@@ -275,29 +284,42 @@ public static partial class Coordinator
                     h.Hideout = new BlockPos(hp[0], hp[1], hp[2]);
                 }
                 if (e.TryGetProperty("HideoutFails", out var hf) && hf.ValueKind == JsonValueKind.Number) h.HideoutFails = hf.GetInt32();
-                HomesBy[server] = h;
+                loaded[server] = h;
             }
+            foreach (var (k, v) in loaded) HomesBy[k] = v;
         }
-        catch (Exception ex) { Log.Warn("[fleet] could not read home.json: " + ex.Message); }
+        catch (Exception ex)
+        {
+            Log.Warn("[fleet] could not read home.json: " + ex.Message);
+            if (HomeFile is { } bad) AtomicFile.QuarantineCorrupt(bad);
+        }
     }
 
     /// <summary>writes home.json when something changed (called with the intel save).</summary>
     private static void SaveHomes()
     {
         if (HomeFile is not { } f) return;
-        string json;
-        lock (HomeGate)
+        // (snapshot and write under the file's lock, so saves from several bots land in order; see SaveIntel)
+        lock (AtomicFile.LockFor(f))
         {
-            if (!_homesDirty) return;
-            _homesDirty = false;
-            json = JsonSerializer.Serialize(HomesBy.Select(kv => new HomeDto(kv.Key, kv.Value.Home?.Dimension,
-                kv.Value.Home is { } h ? new[] { h.Pos.X, h.Pos.Y, h.Pos.Z } : null, kv.Value.Home?.By, kv.Value.Home?.FoundedMs ?? 0,
-                kv.Value.Stash.Select(s => new object[] { s.Key.X, s.Key.Y, s.Key.Z, s.Value }).ToList(),
-                kv.Value.Beds.ToDictionary(b => b.Key, b => new[] { b.Value.X, b.Value.Y, b.Value.Z }),
-                kv.Value.FarmWater is { } fw ? new[] { fw.X, fw.Y, fw.Z } : null,
-                kv.Value.Hideout is { } hd ? new[] { hd.X, hd.Y, hd.Z } : null, kv.Value.HideoutFails)).ToList());
+            string json;
+            lock (HomeGate)
+            {
+                if (!_homesDirty) return;
+                _homesDirty = false;
+                json = JsonSerializer.Serialize(HomesBy.Select(kv => new HomeDto(kv.Key, kv.Value.Home?.Dimension,
+                    kv.Value.Home is { } h ? new[] { h.Pos.X, h.Pos.Y, h.Pos.Z } : null, kv.Value.Home?.By, kv.Value.Home?.FoundedMs ?? 0,
+                    kv.Value.Stash.Select(s => new object[] { s.Key.X, s.Key.Y, s.Key.Z, s.Value }).ToList(),
+                    kv.Value.Beds.ToDictionary(b => b.Key, b => new[] { b.Value.X, b.Value.Y, b.Value.Z }),
+                    kv.Value.FarmWater is { } fw ? new[] { fw.X, fw.Y, fw.Z } : null,
+                    kv.Value.Hideout is { } hd ? new[] { hd.X, hd.Y, hd.Z } : null, kv.Value.HideoutFails)).ToList());
+            }
+            try { AtomicFile.WriteAllText(f, json); }
+            catch (Exception ex)
+            {
+                lock (HomeGate) _homesDirty = true;   // (saved again next time)
+                Log.Warn("[fleet] could not save home.json: " + ex.Message);
+            }
         }
-        try { Directory.CreateDirectory(Path.GetDirectoryName(f)!); File.WriteAllText(f, json); }
-        catch (Exception ex) { Log.Warn("[fleet] could not save home.json: " + ex.Message); }
     }
 }

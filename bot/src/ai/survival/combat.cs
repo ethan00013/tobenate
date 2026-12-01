@@ -73,8 +73,10 @@ public sealed class Combat
     {
         var bot = _brain.Bot;
         var eye = bot.Body.EyePosition;
-        foreach (double h in new[] { target.Height * 0.85, target.Height * 0.5, 0.2 })
+        // (head, middle, feet: the three lines a player would look along)
+        for (int i = 0; i < 3; i++)
         {
+            double h = i == 0 ? target.Height * 0.85 : i == 1 ? target.Height * 0.5 : 0.2;
             var hit = Raycast.Cast(bot.Level, eye, target.Position.Add(0, h, 0), outlines: false);
             if (hit == null) return null;
         }
@@ -270,7 +272,7 @@ public sealed class Combat
             if (Math.Abs(f.X - b.X) > 1 || Math.Abs(f.Z - b.Z) > 1 || b.Y >= f.Y + 2) continue;
             if (b.X == f.X && b.Z == f.Z && b.Y < f.Y) return true;   // its column
             // (a block beside its feet or head, while it stands on a one block top: its footing or what it holds on to)
-            if (b.Y >= f.Y - 1 && (b.X != f.X || b.Z != f.Z) && Math.Abs(b.X - f.X) + Math.Abs(b.Z - f.Z) == 1 && b.Y == f.Y - 1) return true;
+            if (b.Y == f.Y - 1 && Math.Abs(b.X - f.X) + Math.Abs(b.Z - f.Z) == 1) return true;
         }
         return false;
     }
@@ -289,7 +291,7 @@ public sealed class Combat
         return since >= ImmunityTicks ? 0 : (int)(ImmunityTicks - since);
     }
 
-    /// <summary>ticks of immunity after a full hit, plus one for the damage event reaching us a tick late.</summary>
+    /// <summary>ticks a full hit makes a player immune for (LivingEntity.hurt: full damage again once invulnerableTime is down to 10 of its 20).</summary>
     private const int ImmunityTicks = 10;
 
     /// <summary>

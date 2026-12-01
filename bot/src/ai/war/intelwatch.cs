@@ -36,7 +36,7 @@ public static class IntelWatch
         string server = Coordinator.ServerOf(bot), dim = bot.Level.DimensionName;
         bool scan = bot.TickCount >= nextScan;
         if (scan) nextScan = bot.TickCount + Constants.BaseScanTicks;
-        foreach (var e in bot.Entities.Within(bot.Body.Pos, 128, e => e.IsPlayer && e.Id != bot.Entities.SelfId && e.Health is not (>= 0 and <= 0.01f)))
+        foreach (var e in bot.Entities.Within(bot.Body.Pos, 128, e => e.IsPlayer && e.Id != bot.Entities.SelfId && !e.IsDead()))
         {
             string name = bot.Entities.NameOf(e);
             if (name.Length == 0 || Coordinator.IsMember(name)) continue;

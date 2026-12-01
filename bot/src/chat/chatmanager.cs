@@ -3,7 +3,9 @@ using Tobenate.Util;
 
 namespace Tobenate.Chat;
 
-public sealed record ChatMessage(string? Sender, string Text, bool IsSystem);
+/// <param name="IsConsole">typed into this process (the console window or the website), never a player in game. a player can
+/// pick any name on an offline server, "console" included, so the name is never what grants console rights.</param>
+public sealed record ChatMessage(string? Sender, string Text, bool IsSystem, bool IsConsole = false);
 
 /// <summary>sends and receives chat; keeps the "last seen messages" offset the server expects us to advance.</summary>
 public sealed class ChatManager

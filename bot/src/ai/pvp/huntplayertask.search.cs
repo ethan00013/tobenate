@@ -189,10 +189,16 @@ public sealed partial class HuntPlayerTask
     {
         var (bx, bz) = bot.Level.Border.ClampInto(to.X, to.Z, 2);   // a spot past the world border is unreachable
         var goal = new GoalXZ(Mth.Floor(bx), Mth.Floor(bz), radius);
-        if (bot.Nav.Goal is not GoalXZ g || Math.Abs(g.X - goal.X) + Math.Abs(g.Z - goal.Z) > 6 || (!bot.Nav.Active && _fallbackTicks == 0))
-            bot.Nav.GoTo(goal, new NavOptions { MaxNodes = 20000 });
-
-        if (bot.Nav.Status == NavStatus.Failed) _fallbackTicks = 40;
+        // a search that found no way: walk straight for two seconds, then search again. the check comes before the next
+        // search (after it, a failed search was restarted every tick and the walk never happened), the navigator is
+        // stopped so the failure is only seen once, and the walk ends on its own or when the goal moves somewhere new
+        if (_fallbackTicks == 0 && bot.Nav.Status == NavStatus.Failed)
+        {
+            _fallbackTicks = 40;
+            _fallbackFor = (goal.X, goal.Z);
+            bot.Nav.Stop();
+        }
+        if (_fallbackTicks > 0 && Math.Abs(_fallbackFor.X - goal.X) + Math.Abs(_fallbackFor.Z - goal.Z) > 6) _fallbackTicks = 0;
         if (_fallbackTicks > 0)
         {
             // no path (or none yet across unloaded land): walk straight, hop obstacles
@@ -206,9 +212,10 @@ public sealed partial class HuntPlayerTask
                 Forward = true, Sprint = bot.Status.Food > 6,
                 Jump = bot.Body.OnGround && (bot.Body.HorizontalCollision || steer.StepUp)
             };
-            if (_fallbackTicks == 0) bot.Nav.Stop();
             return;
         }
+        if (bot.Nav.Goal is not GoalXZ g || Math.Abs(g.X - goal.X) + Math.Abs(g.Z - goal.Z) > 6 || !bot.Nav.Active)
+            bot.Nav.GoTo(goal, new NavOptions { MaxNodes = 20000 });
         bot.Nav.Tick(ref input);
     }
 }

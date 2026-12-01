@@ -41,6 +41,24 @@ public sealed partial class SurvivalReflexes
 
     public bool Tick(ref PlayerInput input)
     {
+        _eatRan = false;
+        bool took = TickReflexes(ref input);
+        // a bite that something more urgent took over from (a mob, an arrow, a fall): stopped here. only Eat stopped it,
+        // and Eat does not run then, so the use went on and with it the shield could not go up for the rest of the bite
+        if (_eatTicks > 0 && !_eatRan)
+        {
+            Bot.Items.StopUse();
+            _eatTicks = 0;
+            _eatCooldown = 10;
+        }
+        return took;
+    }
+
+    /// <summary>did <see cref="Eat"/> run this tick (it keeps a bite going)?</summary>
+    private bool _eatRan;
+
+    private bool TickReflexes(ref PlayerInput input)
+    {
         _state = "";
         if (_eatCooldown > 0) _eatCooldown--;
         if (_armorCooldown > 0) _armorCooldown--;

@@ -45,6 +45,8 @@ public static partial class Coordinator
     }
 
     private static readonly Dictionary<string, Squad> Squads = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>squad odds asked lately (under the hunt lock): key = target, enemies, their hp, the hunters.</summary>
+    private static readonly Dictionary<string, (double Odds, long At)> OddsCache = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>a member that stops reporting for this long has dropped out (a member gearing up reports every tick too).</summary>
     private const int BeatTimeoutMs = 4000;
     /// <summary>longest the ones at the rally point wait for the rest while more are still coming.</summary>
@@ -161,6 +163,20 @@ public static partial class Coordinator
     /// </summary>
     public static int NeedFor(string target)
     {
+        // (worked out at most once a second per target: every hunter's muster asks for it every tick, under the hunt's
+        // lock, and each answer is up to eight whole fight simulations)
+        long now = Environment.TickCount64;
+        lock (HuntGate)
+            if (NeedCache.TryGetValue(target, out var c) && now - c.At < 1000) return c.Need;
+        int need = WorkOutNeed(target);
+        lock (HuntGate) NeedCache[target] = (need, now);
+        return need;
+    }
+
+    private static readonly Dictionary<string, (int Need, long At)> NeedCache = new(StringComparer.OrdinalIgnoreCase);
+
+    private static int WorkOutNeed(string target)
+    {
         var them = FighterOf(target);
         if (them == null) return 2;
         // (the squad as it is: the average of its hunters' kit, the starter kit if nobody reported yet)
@@ -227,8 +243,16 @@ public static partial class Coordinator
             // squad that "went" at 4 against 1 arrived one bot at a time and died one at a time
             var names = squads.SelectMany(s => s.Order).ToList();
             var them = FighterOf(target) ?? FightModel.Reference;
-            double OddsOf(IEnumerable<string> who, double theirHp) =>
-                FightModel.Odds(who.Select(FighterNow).ToList(), them.WithHealth(theirHp), group.Length);
+            // (the same question from every member of the squad, every tick: answered once per half second)
+            double OddsOf(IReadOnlyCollection<string> who, double theirHp)
+            {
+                string key = target + "|" + group.Length + "|" + (int)theirHp + "|" + string.Join(",", who.OrderBy(n => n, StringComparer.OrdinalIgnoreCase));
+                if (OddsCache.TryGetValue(key, out var c) && now - c.At < 500) return c.Odds;
+                double odds = FightModel.Odds(who.Select(FighterNow).ToList(), them.WithHealth(theirHp), group.Length);
+                if (OddsCache.Count > 256) foreach (var k in OddsCache.Where(kv => now - kv.Value.At >= 500).Select(kv => kv.Key).ToList()) OddsCache.Remove(k);
+                OddsCache[key] = (odds, now);
+                return odds;
+            }
             var here = names.Where(n => MemberAt(squads, n) is { Phase: SquadPhase.Ready or SquadPhase.Fighting }).ToList();
             double hp = targetHealth > 0 ? targetHealth : 20;
             double oddsHere = OddsOf(here, hp), oddsAll = OddsOf(names, 20);

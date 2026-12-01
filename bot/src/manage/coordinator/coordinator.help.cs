@@ -37,6 +37,26 @@ public static partial class Coordinator
     }
 
     /// <summary>
+    /// a player the fleet is fighting right now: one who hit one of us in the last minute, or one a bot of ours is hunting
+    /// (assigned by the allocator, or in a squad that still has live members). what commands from chat are refused for
+    /// (<see cref="Ai.AiCommands"/>). deliberately not "every player a war on everyone could be after": the user's own
+    /// player commanding the fleet against someone else would be locked out of it.
+    /// </summary>
+    public static bool IsFleetEnemy(string player)
+    {
+        if (IsMember(player)) return false;
+        long now = Environment.TickCount64;
+        foreach (var c in Calls.Values)
+            if (now - c.At < 60_000 && c.Attacker.Equals(player, StringComparison.OrdinalIgnoreCase)) return true;
+        lock (HuntGate)
+        {
+            foreach (var h in Hunters.Values)
+                if (now - h.Beat <= HunterTimeoutMs && string.Equals(h.Assigned, player, StringComparison.OrdinalIgnoreCase)) return true;
+            return Squads.TryGetValue(player, out var sq) && sq.Members.Values.Any(m => now - m.Beat <= BeatTimeoutMs);
+        }
+    }
+
+    /// <summary>
     /// how strong the hunters near a spot are together (gear plus health, as each last told the allocator), me
     /// excluded: the "are we enough to take them" side of a decision. counts and power.
     /// </summary>

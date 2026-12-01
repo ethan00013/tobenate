@@ -16,6 +16,7 @@ public sealed partial class SurvivalReflexes
 
     private bool Eat(ref PlayerInput input)
     {
+        _eatRan = true;
         var st = Bot.Status;
         var items = Bot.Items;
         // a player not of ours close by: eating stands still for 1.6 s with the sword down (a bot died mid bite)
@@ -90,8 +91,20 @@ public sealed partial class SurvivalReflexes
             bool replaceBroken = !worn.IsEmpty && Breaking(worn) && st.DurabilityLeft > worn.DurabilityLeft;
             if (!better && !replaceBroken) continue;
             var steps = new List<InvStep>();
-            if (!worn.IsEmpty) steps.Add(new ClickStep(slot, 0, ClickMode.QuickMove));   // take off the worse piece
-            steps.Add(new ClickStep(s, 0, ClickMode.QuickMove));                       // shift click puts armor on
+            if (!worn.IsEmpty && inv.EmptySlotCount() == 0)
+            {
+                // a full bag: the worn piece has nowhere to go with a shift click, and the shift click after it moved the
+                // new piece round the bag instead (every two seconds, "wearing" each time). swap them by hand instead:
+                // pick the new one up, put it on (the old one comes to the cursor), put the old one where the new one was
+                steps.Add(new ClickStep(s, 0, ClickMode.Pickup));
+                steps.Add(new ClickStep(slot, 0, ClickMode.Pickup));
+                steps.Add(new ClickStep(s, 0, ClickMode.Pickup));
+            }
+            else
+            {
+                if (!worn.IsEmpty) steps.Add(new ClickStep(slot, 0, ClickMode.QuickMove));   // take off the worse piece
+                steps.Add(new ClickStep(s, 0, ClickMode.QuickMove));                       // shift click puts armor on
+            }
             Bot.Inventory.Run("equip " + info.Name, steps);
             _armorCooldown = 4;   // the next piece right after
             _brain.Say($"wearing {info.Name.Replace('_', ' ')}", important: false);

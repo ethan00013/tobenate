@@ -33,8 +33,6 @@ public sealed partial class WarTask
     /// <summary>how close an enemy has to be for the bot to stop and weigh a fight; how far it runs to help.</summary>
     private const double EngageRange = 10, HelpRange = 32;
 
-    private static bool Dead(TrackedEntity e) => e.Health is >= 0 and <= 0.01f;
-
     private bool IsEnemy(string name) => !Coordinator.IsMember(name) && (_only == null || _only.Contains(name));
 
     /// <summary>tells the others when an enemy is hitting us (every tick).</summary>
@@ -61,7 +59,7 @@ public sealed partial class WarTask
         var them = (Coordinator.FighterOf(bot.Entities.NameOf(e)) is { } known && FightModel.Score(known) > FightModel.Score(seen.WithHealth(20)) ? known : seen)
             .WithHealth(e.Health > 0 ? e.Health : 20);
         // their teammates near them fight too
-        int enemies = 1 + bot.Entities.Within(e.Position, 10, o => o.IsPlayer && o.Id != e.Id && o.Id != bot.Entities.SelfId && !Dead(o) && IsEnemy(bot.Entities.NameOf(o))).Count();
+        int enemies = 1 + bot.Entities.Within(e.Position, 10, o => o.IsPlayer && o.Id != e.Id && o.Id != bot.Entities.SelfId && !o.IsDead() && IsEnemy(bot.Entities.NameOf(o))).Count();
         return FightModel.Odds(allies, them, enemies);
     }
 
@@ -81,7 +79,7 @@ public sealed partial class WarTask
 
         (TrackedEntity, string)? best = null;
         double bestScore = double.MaxValue;
-        foreach (var e in bot.Entities.Within(pos, HelpRange, e => e.IsPlayer && e.Id != bot.Entities.SelfId && !Dead(e)))
+        foreach (var e in bot.Entities.Within(pos, HelpRange, e => e.IsPlayer && e.Id != bot.Entities.SelfId && !e.IsDead()))
         {
             string name = bot.Entities.NameOf(e);
             if (!IsEnemy(name) || Coordinator.Unreachable(name)) continue;
@@ -123,7 +121,7 @@ public sealed partial class WarTask
         if (_plan.Mode is Coordinator.WarMode.Assault or Coordinator.WarMode.Defend && _plan.InStrike(Me(brain))) return null;
         if (bot.TickCount < _fallBackUntil) return null;
         TrackedEntity? worst = null;
-        foreach (var e in bot.Entities.Within(bot.Body.Pos, Constants.AvoidRange, e => e.IsPlayer && e.Id != bot.Entities.SelfId && !Dead(e)))
+        foreach (var e in bot.Entities.Within(bot.Body.Pos, Constants.AvoidRange, e => e.IsPlayer && e.Id != bot.Entities.SelfId && !e.IsDead()))
         {
             if (!IsEnemy(bot.Entities.NameOf(e))) continue;
             if (OddsHere(brain, e, out _) >= FightModel.TakeMargin) continue;
@@ -216,7 +214,7 @@ public sealed partial class WarTask
         string name = _brawlName ?? "";
         string? over = null;
         if (foe == null) over = "lost sight of them";
-        else if (Dead(foe))
+        else if (foe.IsDead())
         {
             Coordinator.NoteDeath(name);
             if (brain.Pvp.Hits > 0 && bot.TickCount - brain.Pvp.LastHitTick < 20 * 8)
@@ -268,7 +266,13 @@ public sealed partial class WarTask
         _brawlName = null;
         _starving = false;
         _recover = safe && dist <= 200 && brain.Bot.TickCount - diedTick < 20 * 200 ? (at, diedTick, killer) : null;
-        if (Child != null) { Child.Stop(brain); }
+        // (dropped, not just stopped: Child.Stop left it in place, and the stopped job carried on after the respawn with
+        // the state it had before the death. OnChildDone does not run for it, so the claims it held are given back here)
+        DropChild(brain);
+        if (_pile is { } pile) { Coordinator.PileDone(Me(brain), pile, empty: false); _pile = null; }
+        _gift = null;
+        _hungerCare = null;
+        _job = "";
         brain.Say(killer != null ? $"{killer} got me. regrouping" : "died. regrouping", important: false);
     }
 

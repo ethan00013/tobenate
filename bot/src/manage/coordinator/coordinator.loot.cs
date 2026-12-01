@@ -26,6 +26,9 @@ public static partial class Coordinator
             if (Piles.Any(p => p.Player.Equals(player, StringComparison.OrdinalIgnoreCase) && now - p.AtMs < 20_000)) return;
             Piles.Add(new LootPile(player, pos, dimension, now));
             Piles.RemoveAll(p => now - p.AtMs > Constants.PileLifeMs);
+            // (the bids and claims on piles that are gone: the bids were only dropped for a pile someone emptied)
+            foreach (var gone in PileBids.Keys.Where(p => !Piles.Contains(p)).ToList()) PileBids.Remove(gone);
+            foreach (var who in PileClaims.Where(c => !Piles.Contains(c.Value.Pile) || c.Value.Until <= now).Select(c => c.Key).ToList()) PileClaims.Remove(who);
         }
         Log.Info($"[fleet] {player} died at {pos.X:F0} {pos.Y:F0} {pos.Z:F0}: their things are there to take");
     }
@@ -62,7 +65,7 @@ public static partial class Coordinator
         int claimed = PileClaims.Count(c => c.Value.Pile == p && c.Value.Until > now && !c.Key.Equals(bot, StringComparison.OrdinalIgnoreCase));
         if (!PileBids.TryGetValue(p, out var bids) || !bids.TryGetValue(bot, out var mine)) return claimed < Constants.LootersPerPile;
         int better = bids.Count(b => !b.Key.Equals(bot, StringComparison.OrdinalIgnoreCase) && now - b.Value.At < Constants.PileBidWindowMs
-                                     && b.Value.Bid < mine.Bid && !PileClaims.ContainsKey(b.Key));
+                                     && b.Value.Bid < mine.Bid && !(PileClaims.TryGetValue(b.Key, out var bc) && bc.Until > now));
         return better + claimed < Constants.LootersPerPile;
     }
 

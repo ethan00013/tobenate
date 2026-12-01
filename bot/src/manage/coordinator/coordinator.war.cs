@@ -52,6 +52,10 @@ public static partial class Coordinator
     private const int SoldierTimeoutMs = 5000;
     /// <summary>a mode is kept at least this long (ms) unless the strike breaks: no flipping on one bad reading.</summary>
     private const int ModeHoldMs = 15_000;
+    /// <summary>how close an enemy base may be to a home dug in underground before it moves (blocks; out in the open: Constants.HomeEnemyNear).</summary>
+    private const double HideoutEnemyNear = 50;
+    /// <summary>a strike turns raid party on a base of the players it just killed when one of it is this close to it (blocks).</summary>
+    private const double StrikeRaidReach = 150;
 
     public static void ReportSoldier(Soldier s)
     {
@@ -111,7 +115,7 @@ public static partial class Coordinator
         // day, and every one of our errands home walks into them. the home moves, at most every few minutes
         else if (HomeOf(server) is { } hm && UnixMs - HomeAbandonedMs(server) > Constants.HomeMoveEveryMs)
         {
-            double limit = HasHideout(server) ? 50 : Constants.HomeEnemyNear;
+            double limit = HasHideout(server) ? HideoutEnemyNear : Constants.HomeEnemyNear;
             if (Bases(server, hm.Dimension).FirstOrDefault(b => Math.Sqrt(Mth.Square(b.Center.X - hm.Pos.X) + Mth.Square(b.Center.Z - hm.Pos.Z)) < limit) is { } near)
                 AbandonHome(server, $"{near.Label} is {Math.Sqrt(Mth.Square(near.Center.X - hm.Pos.X) + Mth.Square(near.Center.Z - hm.Pos.Z)):F0} blocks away");
         }
@@ -154,7 +158,7 @@ public static partial class Coordinator
                 // all of them dead in the last minute (respawning, walking back): their base is open. the strike
                 // turns raid party while they are gone, then the plan looks again
                 if (!broken && group.All(n => DiedAfter(n, now - 60_000)) && RaidableBase(server, dim, enemies, now) is { } open
-                    && soldiers.Where(s => strike.Contains(s.Bot, StringComparer.OrdinalIgnoreCase)).Any(s => s.Pos.DistanceTo(open.Center) < 150))
+                    && soldiers.Where(s => strike.Contains(s.Bot, StringComparer.OrdinalIgnoreCase)).Any(s => s.Pos.DistanceTo(open.Center) < StrikeRaidReach))
                 {
                     var party = soldiers.Where(s => strike.Contains(s.Bot, StringComparer.OrdinalIgnoreCase) && s.Armed)
                         .OrderBy(s => s.Pos.DistanceTo(open.Center)).Take(Constants.RaidersMax + 2).Select(s => s.Bot).ToArray();

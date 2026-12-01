@@ -16,6 +16,8 @@ public sealed partial class SurvivalReflexes
     // ------------------------------------------------------------------ shelter for the night
 
     private bool _sheltered;
+    /// <summary>the four sides of a cell (one array for every tick that walls a hole or a bunker).</summary>
+    private static readonly (int Dx, int Dz)[] Sides = { (1, 0), (-1, 0), (0, 1), (0, -1) };
     private long _shelterWhyTick;
     private string _shelterWhyLast = "";
     private void ShelterWhy(string why)
@@ -179,7 +181,7 @@ public sealed partial class SurvivalReflexes
         // 2. close it: roof, then any open side at feet and head height
         // (the roof goes above the top of the head, which on a slab or a path block is above feet + 2)
         var cells = new List<BlockPos> { new BlockPos(feet.X, Mth.Floor(pos.Y + 1.8 - 0.001) + 1, feet.Z) };
-        foreach (var (dx, dz) in new[] { (1, 0), (-1, 0), (0, 1), (0, -1) })
+        foreach (var (dx, dz) in Sides)
         {
             cells.Add(feet.Offset(dx, 0, dz));
             cells.Add(feet.Offset(dx, 1, dz));
@@ -193,7 +195,13 @@ public sealed partial class SurvivalReflexes
             // a cell in mid air (nothing to hang a wall on) or with a mob in it: leave it for half a minute, wall the rest
             // the roof itself has nothing to hang on: a block deeper, where the walls are
             if (pr == Interact.PlaceResult.NoSupport && open == cells[0] && _roofDeeper < 3 && Solid(feet.Below)) { _roofDeeper++; _shelterTop = feet.Y + 1; return true; }
-            if (pr is Interact.PlaceResult.NoSupport or Interact.PlaceResult.Blocked or Interact.PlaceResult.OutOfReach) _cellSkip[open] = Bot.TickCount + 600;
+            if (pr is Interact.PlaceResult.NoSupport or Interact.PlaceResult.Blocked or Interact.PlaceResult.OutOfReach)
+            {
+                // (the run-out ones go once there are a few: the table grew by a cell for every night of the run)
+                if (_cellSkip.Count > 64)
+                    foreach (var k in _cellSkip.Where(kv => kv.Value <= Bot.TickCount).Select(kv => kv.Key).ToList()) _cellSkip.Remove(k);
+                _cellSkip[open] = Bot.TickCount + 600;
+            }
             return true;
         }
         if (!_sheltered) _brain.Say(_refuge ? "dug in to heal" : "night and no armor: hiding in a hole until morning", important: false);
@@ -213,8 +221,9 @@ public sealed partial class SurvivalReflexes
         var reg = BlockRegistry.Instance;
         bool Solid(BlockPos p) => reg.Shape(lv.GetState(p.X, p.Y, p.Z)).Length > 0;
         if (!Solid(c.Below)) return false;
-        foreach (var p in new[] { c.Below, c.Offset(1, 0, 0), c.Offset(-1, 0, 0), c.Offset(0, 0, 1), c.Offset(0, 0, -1) })
-            if (reg.Fluid(lv.GetState(p.X, p.Y, p.Z)) != FluidKind.None) return false;
+        if (reg.Fluid(lv.GetState(c.X, c.Y - 1, c.Z)) != FluidKind.None) return false;
+        foreach (var (dx, dz) in Sides)
+            if (reg.Fluid(lv.GetState(c.X + dx, c.Y, c.Z + dz)) != FluidKind.None) return false;
         return true;
     }
 
@@ -238,6 +247,9 @@ public sealed partial class SurvivalReflexes
         var body = Bot.Body;
         float hp = Bot.Status.Health;
         long now = Bot.TickCount;
+        // nothing to do and nothing to keep track of (the threat time only matters to a bunker or a refuge): out before
+        // the scans below, which ran every tick of the bot's life
+        if (!_bunkered && !_refuge && (hp > 8 || now < _bunkerCooldownUntil || _brain.NoBuild || body.InWater || body.InLava)) return false;
         // (hurt by something that walls keep out: a mob or its arrows. burning after a lava pool, the bunker stood still
         // placing blocks while the fire took the last 9 hp)
         bool attacked = now - Bot.Status.LastDamagedTick < 100 && Bot.Status.LastDamageType is "mob_attack" or "arrow" or "mob_projectile"
@@ -302,7 +314,7 @@ public sealed partial class SurvivalReflexes
         var reg = BlockRegistry.Instance;
         var feet = new BlockPos(Mth.Floor(body.Pos.X), Mth.Floor(body.Pos.Y + 0.01), Mth.Floor(body.Pos.Z));
         var cells = new List<BlockPos>();
-        foreach (var (dx, dz) in new[] { (1, 0), (-1, 0), (0, 1), (0, -1) })
+        foreach (var (dx, dz) in Sides)
         {
             cells.Add(feet.Offset(dx, 0, dz));
             cells.Add(feet.Offset(dx, 1, dz));
@@ -357,10 +369,6 @@ public sealed partial class SurvivalReflexes
     private long _refugeStart;
 
     /// <summary>
-    /// the two blocks under us can be dug quickly (by hand or with what we carry), with no lava or void under them, and
-    /// something to put on top (the dirt dug out does).
-    /// </summary>
-    /// <summary>
     /// a player fighting us within <paramref name="r"/> blocks: the one who hit us lately, or the one our task is
     /// fighting (a hunt).
     /// </summary>
@@ -369,11 +377,15 @@ public sealed partial class SurvivalReflexes
         var pos = Bot.Body.Pos;
         if (Bot.TickCount - Bot.Status.LastDamagedTick < 200 && Bot.Status.LastDamageSourceEntity >= 0
             && Bot.Entities.Get(Bot.Status.LastDamageSourceEntity) is { IsPlayer: true } p && p.Id != Bot.Entities.SelfId
-            && p.Health is not (>= 0 and <= 0.01f) && p.Position.DistanceTo(pos) < r) return true;
+            && !p.IsDead() && p.Position.DistanceTo(pos) < r) return true;
         string? target = _brain.ActiveCombatTarget();
         return target != null && Bot.Entities.PlayerNamed(target) is { } t && t.Position.DistanceTo(pos) < r;
     }
 
+    /// <summary>
+    /// the two blocks under us can be dug quickly (by hand or with what we carry), with no lava or void under them, and
+    /// something to put on top (the dirt dug out does).
+    /// </summary>
     private bool CanDigIn()
     {
         var lv = Bot.Level;

@@ -25,8 +25,6 @@ public sealed class PlayerDefense
     public string State { get; private set; } = "";
     public bool Active => _attackerId >= 0;
 
-    private static bool Dead(TrackedEntity e) => e.Health is >= 0 and <= 0.01f;
-
     /// <summary>forget the current attacker (death, respawn).</summary>
     public void Reset()
     {
@@ -60,7 +58,7 @@ public sealed class PlayerDefense
         // who hit us (the damage cause is the player even for arrows and thrown things)
         if (st.LastDamageSourceEntity >= 0 && bot.TickCount - st.LastDamagedTick < 100 &&
             bot.Entities.Get(st.LastDamageSourceEntity) is { IsPlayer: true } hitter && hitter.Id != bot.Entities.SelfId &&
-            st.LastDamagedTick != _endedHit && !Dead(hitter)
+            st.LastDamagedTick != _endedHit && !hitter.IsDead()
             // a teammate's hit is an accident (a sword's sweep at the zombie beside us): two bots "defending" against
             // each other fought to the death in the middle of a night strike
             && (!Manage.Coordinator.IsMember(bot.Entities.NameOf(hitter)) || _brain.Combat.Target?.Id == hitter.Id))
@@ -80,7 +78,7 @@ public sealed class PlayerDefense
 
         var a = bot.Entities.Get(_attackerId);
         if (a == null) { End("lost sight of them"); return false; }
-        if (Dead(a)) { End("they died"); return false; }
+        if (a.IsDead()) { End("they died"); return false; }
         double dist = a.Position.DistanceTo(bot.Body.Pos);
         if (bot.TickCount - _lastHit > 200 || dist > 30) { End(dist > 30 ? "they are far away" : "they stopped attacking"); return false; }
 
@@ -133,7 +131,9 @@ public sealed class PlayerDefense
                 if (mate != null)
                 {
                     var goal = new GoalNear(World.BlockPos.Of(mate.Position), 2);
-                    if (!bot.Nav.IsGoal(goal) || !bot.Nav.Active)
+                    // (a new search only when the mate really moved: a new goal each block it stepped restarted the search
+                    // nearly every tick)
+                    if (bot.Nav.Goal is not GoalNear g || Math.Abs(g.X - goal.X) + Math.Abs(g.Y - goal.Y) + Math.Abs(g.Z - goal.Z) > 3 || !bot.Nav.Active)
                         bot.Nav.GoTo(goal, new NavOptions { MaxNodes = 5000, AllowBreak = false, AllowPlace = !_brain.NoBuild, Strict = _brain.NoBuild });
                 }
                 else if (bot.Nav.Goal is not GoalAway || !bot.Nav.Active)

@@ -70,11 +70,11 @@ public static partial class ServerControl
     {
         foreach (string start in new[] { Directory.GetCurrentDirectory(), baseDir })
         {
-            for (var d = new DirectoryInfo(start); d != null; d = d.Parent)
+            int up = 0;
+            for (var d = new DirectoryInfo(start); d != null && up <= 6; d = d.Parent, up++)
             {
                 string c = Path.Combine(d.FullName, "server");
                 if (File.Exists(Path.Combine(c, "server.properties")) || File.Exists(Path.Combine(c, "server.jar"))) return c;
-                if (start.Length - d.FullName.Length > 400) break;
             }
         }
         return null;
@@ -84,11 +84,18 @@ public static partial class ServerControl
 
     // ------------------------------------------------------------------ server.properties
 
+    private static (string Path, DateTime Written, long Length, Dictionary<string, string> Values)? _props;
+
+    /// <summary>server.properties as keys and values (a copy). read again only when the file changed: one poll of the page used to read it five times.</summary>
     public static Dictionary<string, string> Props()
     {
-        var d = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         string? path = Dir is { } dir ? Path.Combine(dir, "server.properties") : null;
-        if (path == null || !File.Exists(path)) return d;
+        if (path == null || !File.Exists(path)) return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var info = new FileInfo(path);
+        var cached = _props;
+        if (cached is { } c && c.Path == path && c.Written == info.LastWriteTimeUtc && c.Length == info.Length)
+            return new Dictionary<string, string>(c.Values, StringComparer.OrdinalIgnoreCase);
+        var d = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (string raw in File.ReadAllLines(path))
         {
             string line = raw.Trim();
@@ -97,7 +104,8 @@ public static partial class ServerControl
             if (eq <= 0) continue;
             d[line[..eq].Trim()] = line[(eq + 1)..].Trim();
         }
-        return d;
+        _props = (path, info.LastWriteTimeUtc, info.Length, d);
+        return new Dictionary<string, string>(d, StringComparer.OrdinalIgnoreCase);
     }
 
     /// <summary>sets keys in server.properties, keeping every other line (and its order) as it was.</summary>
@@ -224,14 +232,30 @@ public static partial class ServerControl
 
     // ------------------------------------------------------------------ the page's picture
 
-    private static (string[] Names, int Max, long At) _list;
+    /// <summary>the server's own player list (a class, swapped whole: the web requests that read and write it run at once).</summary>
+    private sealed record PlayerList(string[]? Names, int Max, long At);
+    private static PlayerList _list = new(null, 0, 0);
+    private static (bool Up, long At) _rconProbe;
 
     public static object Status(BotManager m)
     {
         var props = Props();
         string state = State();
         var (rconOn, rconPort, _) = RconSettings();
-        bool rconUp = rconOn && state is "running" or "stopping" && Probe(rconPort);
+        bool rconUp = false;
+        if (rconOn && state is "running" or "stopping")
+        {
+            // (at most once a second, like Running: the page polls, and every probe could wait 400 ms)
+            long t = Environment.TickCount64;
+            (bool Up, long At) probe;
+            lock (Gate) probe = _rconProbe;
+            if (t - probe.At < 1000) rconUp = probe.Up;
+            else
+            {
+                rconUp = Probe(rconPort);
+                lock (Gate) _rconProbe = (rconUp, t);
+            }
+        }
 
         // who is on: the server's own list over rcon (every few seconds), else what the bots see
         var modes = new Dictionary<string, (int Mode, int Ping)>(StringComparer.OrdinalIgnoreCase);
@@ -249,7 +273,8 @@ public static partial class ServerControl
         if (rconUp)
         {
             long now = Environment.TickCount64;
-            if (now - _list.At > 3000)
+            var list = _list;
+            if (now - list.At > 3000)
             {
                 try
                 {
@@ -257,11 +282,11 @@ public static partial class ServerControl
                     string reply = Command("list");
                     var mm = Regex.Match(reply, @"max of (\d+) players online:?\s*(.*)$", RegexOptions.Singleline);
                     if (mm.Success)
-                        _list = (mm.Groups[2].Value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), int.Parse(mm.Groups[1].Value), now);
+                        _list = list = new PlayerList(mm.Groups[2].Value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), int.Parse(mm.Groups[1].Value), now);
                 }
-                catch (Exception e) { _lastError = e.Message; _list = (_list.Names, _list.Max, now); }
+                catch (Exception e) { _lastError = e.Message; _list = list = list with { At = now }; }
             }
-            if (_list.Names != null) { names = _list.Names; if (_list.Max > 0) max = _list.Max; }
+            if (list.Names != null) { names = list.Names; if (list.Max > 0) max = list.Max; }
         }
         if (state is "stopped" or "missing") names = [];
 
@@ -318,7 +343,7 @@ public static partial class ServerControl
         catch { return []; }
     }
 
-    private static (string Version, long Length) _version = ("", -1);
+    private static (string Version, string Log) _version = ("", "");
 
     /// <summary>the game version, from the "Starting minecraft server version" line of the current log.</summary>
     private static string Version()
@@ -328,17 +353,34 @@ public static partial class ServerControl
         try
         {
             using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            if (fs.Length < _version.Length || _version.Length < 0 || _version.Version == "")
+            // (read again for a new log: by its first line, which has the time it started. the length alone missed a new
+            // log that had grown past the old one before the next look)
+            string log = LogFingerprint(fs);
+            var cached = _version;
+            if (cached.Version == "" || cached.Log != log)
             {
+                fs.Seek(0, SeekOrigin.Begin);
                 var buf = new byte[Math.Min(fs.Length, 16384)];
                 int n = fs.Read(buf, 0, buf.Length);
                 var m = Regex.Match(Encoding.UTF8.GetString(buf, 0, n), @"Starting minecraft server version (\S+)");
-                _version = (m.Success ? m.Groups[1].Value : "", fs.Length);
+                _version = cached = (m.Success ? m.Groups[1].Value : "", log);
             }
-            return _version.Version;
+            return cached.Version;
         }
         catch { return ""; }
     }
+
+    /// <summary>which log this is: its first bytes (the first line starts with the time the server started).</summary>
+    private static string LogFingerprint(FileStream fs)
+    {
+        fs.Seek(0, SeekOrigin.Begin);
+        var head = new byte[(int)Math.Min(fs.Length, 128)];
+        int n = 0;
+        while (n < head.Length) { int r = fs.Read(head, n, head.Length - n); if (r <= 0) break; n += r; }
+        return Convert.ToHexString(head, 0, n);
+    }
+
+    private static string _logServed = "";
 
     // ------------------------------------------------------------------ the console log
 
@@ -354,7 +396,11 @@ public static partial class ServerControl
         if (path == null) return new { offset = 0L, lines = Array.Empty<string>(), reset = true };
         using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         long len = fs.Length;
-        bool reset = since <= 0 || since > len;
+        // a different log than the offset was for (the server restarted and the new one grew past it): from the top
+        string log = len >= 128 ? LogFingerprint(fs) : "";
+        bool newLog = log.Length > 0 && _logServed.Length > 0 && log != _logServed;
+        if (log.Length > 0) _logServed = log;
+        bool reset = since <= 0 || since > len || newLog;
         long start = reset ? Math.Max(0, len - 48 * 1024) : since;
         if (len - start > 256 * 1024) { start = len - 256 * 1024; reset = true; }
         fs.Seek(start, SeekOrigin.Begin);
@@ -387,7 +433,7 @@ public static partial class ServerControl
             ProcessStartInfo psi = File.Exists(bat)
                 ? new ProcessStartInfo(bat) { WorkingDirectory = dir, UseShellExecute = true }
                 : new ProcessStartInfo("java", "-Xmx2G -jar server.jar nogui") { WorkingDirectory = dir, UseShellExecute = true };
-            Process.Start(psi);
+            using var proc = Process.Start(psi);   // (the window lives on; only our handle to it is let go)
             _startedAt = Environment.TickCount64;
             _stopAskedAt = 0;
             _lastError = "";
@@ -459,7 +505,7 @@ public static partial class ServerControl
         if (_busy.Length > 0) return (false, "busy " + _busy);
         if (!Running()) return Start();
         if (!RconSettings().On) return (false, "restarting needs remote control (rcon): turn it on, then restart the server once by hand");
-        _busy = "restarting";
+        if (!TryBusy("restarting")) return (false, "busy " + _busy);
         _ = Task.Run(async () =>
         {
             try
@@ -487,40 +533,80 @@ public static partial class ServerControl
         if (Dir == null) return (false, "no server folder found");
         bool up = Running();
         if (up && !RconSettings().On) return (false, "the server is running and remote control (rcon) is off: stop it by hand first (type stop in its window)");
-        _busy = "making a new world";
+        if (!TryBusy("making a new world")) return (false, "busy " + _busy);
         _ = Task.Run(async () =>
         {
+            var bots = m.All.Where(b => b.Wanted).Select(b => b.Name).ToList();
+            bool startAfter = false;
             try
             {
-                var bots = m.All.Where(b => b.Wanted).Select(b => b.Name).ToList();
                 m.StopMany(bots);
+                // (until they are really off: a bot still saving its memory holds a file open, and the memory folder will
+                // not move)
+                if (!await m.WaitStopped(bots, TimeSpan.FromSeconds(30))) Log.Warn("[server] new world: not every bot was off after 30 s");
                 if (up)
                 {
                     var (ok, msg) = Stop();
                     if (!ok) { _lastError = msg; return; }
                 }
                 if (!await WaitDown(120)) { _lastError = "the server did not stop within two minutes"; return; }
+                startAfter = true;
                 _stopAskedAt = 0;
                 string stamp = DateTime.Now.ToString("HHmm");
                 string level = Props().GetValueOrDefault("level-name") ?? "world";
                 string world = Path.Combine(Dir!, level);
-                if (Directory.Exists(world)) Directory.Move(world, Unused(world + "_old_" + stamp));
+                string worldOld = Unused(world + "_old_" + stamp);
                 string mem = Path.Combine(_baseDir, "memory");
                 string memOld = Unused(mem + "_old_" + stamp);
+                Atlas.Save();   // (what the map has unsaved goes with the old memory, not into the new one later)
+                // the memory first (the one that can fail on a file still open), then the world, and the memory is put back
+                // when the world will not move. it used to be the world first: a failure after it left the world gone, the
+                // old memory in place, the server stopped and the bots off
                 if (Directory.Exists(mem)) Directory.Move(mem, memOld);
+                try
+                {
+                    if (Directory.Exists(world)) Directory.Move(world, worldOld);
+                }
+                catch
+                {
+                    if (Directory.Exists(memOld) && !Directory.Exists(mem)) Directory.Move(memOld, mem);
+                    throw;
+                }
                 Atlas.Reset();     // (the map and its markers went with the memory folder)
                 Coordinator.ResetWorld(memOld);
                 Markers.Reset();
-                Log.Info($"[server] new world: the old one is {level}_old_{stamp}");
-                var (started, why) = Start();
-                if (!started) { _lastError = why; return; }
-                if (await WaitUp(240)) await m.StartMany(bots);
-                else _lastError = "the server did not come up within four minutes";
+                Log.Info($"[server] new world: the old one is {Path.GetFileName(worldOld)}");
             }
-            catch (Exception e) { _lastError = "new world: " + e.Message; }
-            finally { _busy = ""; }
+            catch (Exception e) { _lastError = "new world: " + e.Message + " (the old world is kept)"; }
+            finally
+            {
+                // the server and the bots come back whatever happened (any failure used to leave both off)
+                try
+                {
+                    if (startAfter && !Running())
+                    {
+                        var (started, why) = Start();
+                        if (!started) _lastError = why;
+                        else if (!await WaitUp(240)) _lastError = "the server did not come up within four minutes";
+                    }
+                    if (Running()) await m.StartMany(bots);
+                }
+                catch (Exception e) { _lastError = "new world: " + e.Message; }
+                finally { _busy = ""; }
+            }
         });
         return (true, "making a new world (the old one is kept as " + (Props().GetValueOrDefault("level-name") ?? "world") + "_old_...)");
+    }
+
+    /// <summary>marks the server busy with <paramref name="what"/> unless it already is (one step: two requests at once both got through).</summary>
+    private static bool TryBusy(string what)
+    {
+        lock (Gate)
+        {
+            if (_busy.Length > 0) return false;
+            _busy = what;
+            return true;
+        }
     }
 
     private static string Unused(string path)
