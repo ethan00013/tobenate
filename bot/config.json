@@ -1,0 +1,31 @@
+{
+  "host": "127.0.0.1",
+  "port": 25565,
+  "username": "tobenate",
+  "language": "en_us",
+  "viewDistance": 8,
+  "debug": false,
+  "autoReconnect": true,
+  "reconnectDelaySeconds": 5,
+  "spawnProtection": 16,
+  "behaviors": {
+    "lookAtNearestPlayer": true,
+    "lookRange": 16.0,
+    "greetPlayers": true,
+    "chatCommands": true
+  },
+  "look": {
+    "maxDegreesPerTick": 28.0,
+    "smoothing": 0.35,
+    "mouseSensitivity": 0.5
+  },
+  "ai": {
+    "enabled": true,
+    "autoGoal": "",
+    "owners": [],
+    "announce": true,
+    "chatty": false,
+    "debug": false,
+    "gearProfile": "safe"
+  }
+}

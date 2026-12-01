@@ -1,0 +1,38 @@
+# local-only folders: a live/test server (worlds, jars, rcon password), decompiled game source, scratch and backups
+server/
+work/
+_trash-*/
+
+# build output and runtime state (memory, fleet/intel/home/server json live next to the exe or in bot/state)
+bin/
+obj/
+out/
+bot/state/
+memory/
+memory.last/
+memory_old_*/
+fleet.json
+intel.json
+home.json
+server.json
+timeline-*.jsonl
+*.tmp
+*.bad
+*.log
+
+# assets extracted from the minecraft client jar: for your own use only, never publish
+bot/web/mc/
+
+# tools
+__pycache__/
+*.pyc
+bot/tools/*/out/
+bot/tools/*/logs/
+bot/tools/scenarios/out/
+
+# editors
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo

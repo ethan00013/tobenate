@@ -1,0 +1,462 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<base href="/">
+<title>tobenate</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Silkscreen&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="fleet.css">
+<link rel="stylesheet" href="server.css">
+<link rel="stylesheet" href="map.css">
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<header class="top">
+  <a class="wordmark" href="/fleet">tobenate</a>
+  <nav class="nav" role="tablist">
+    <a role="tab" href="/fleet" data-tab="fleet">Fleet <span id="fleetBadge" class="badge mono" hidden></span></a>
+    <a role="tab" href="/map" data-tab="map">Map</a>
+    <a role="tab" href="/plan" data-tab="plan" data-bot>Plan</a>
+    <a role="tab" href="/world/eyes" data-tab="world" data-bot>World</a>
+    <a role="tab" href="/server" data-tab="server">Server <i id="serverDot" class="sdot"></i></a>
+    <span class="nav-ink" id="navInk"></span>
+  </nav>
+  <label class="botpick" title="Which bot the Plan and World tabs show">
+    <i class="dot" id="botDot"></i>
+    <select id="botPick" aria-label="Bot"><option value="">No bot</option></select>
+  </label>
+  <div class="doing bot-only"><span id="doing">Waiting for the bot</span></div>
+  <span class="grow fleet-only"></span>
+  <span id="dim" class="meta bot-only">–</span>
+  <span id="clock" class="meta mono bot-only">–</span>
+  <span id="conn" class="status off"><i></i><span>Connecting</span></span>
+</header>
+
+<!-- ============================================================== fleet tab -->
+<main class="screen fleet" data-screen="fleet" hidden>
+  <section class="fhead">
+    <div class="title">
+      <h1>Fleet</h1>
+      <div id="summary" class="kpis"></div>
+    </div>
+    <div class="head-actions">
+      <div class="seg" id="fleetView" role="tablist" aria-label="Show">
+        <button data-v="bots" class="on">Bots</button><button data-v="plans">Plans</button>
+      </div>
+      <button id="newBtn" class="primary">New bots</button>
+    </div>
+  </section>
+
+  <div class="fbody">
+    <!-- the roster -->
+    <section class="roster panel">
+      <header class="rhead">
+        <label class="check" title="Select every bot"><input type="checkbox" id="selAll"></label>
+        <span class="rtitle">Bots <span id="rosterCount" class="count mono"></span></span>
+        <span class="selinfo" id="selInfo"></span>
+        <span class="grow"></span>
+        <div class="seg small" id="rosterFilter">
+          <button data-f="all" class="on">All</button><button data-f="online">Online</button><button data-f="hunting">Hunting</button><button data-f="offline">Offline</button>
+        </div>
+        <span class="divider"></span>
+        <button data-act="start" class="ghost" title="Join the server (selected, or every offline bot)">Join</button>
+        <button data-act="stop" class="ghost" title="Leave the server (selected, or all)">Leave</button>
+        <button data-act="remove" class="ghost danger" title="Delete the selected bots">Delete</button>
+      </header>
+      <div class="rcols"><span></span><span>Bot</span><span>Health</span><span>Gear</span><span>Doing</span><span>Where</span><span></span></div>
+      <div id="rows" class="rows"></div>
+      <div id="empty" class="empty" hidden>
+        <h2>No bots yet</h2>
+        <p>Make a few, point them at someone, and they work out the rest as a team.</p>
+        <button class="primary" id="emptyNew">New bots</button>
+      </div>
+    </section>
+
+    <!-- every bot's plan at once -->
+    <section class="plans" id="plans" hidden>
+      <div id="endPanel" class="panel endrun" hidden></div>
+      <div id="planCards" class="pcards"></div>
+    </section>
+
+    <!-- orders, the hunt, events -->
+    <aside class="side">
+      <section class="panel orders">
+        <h2>Orders <span class="for" id="ordersFor">–</span></h2>
+        <div class="obtns">
+          <button data-line="!nether">Nether</button>
+          <button data-line="!end">End</button>
+          <button data-line="!food">Food</button>
+          <button data-line="!home">Home</button>
+          <button data-line="!come">Come here</button>
+          <button data-line="!stop" class="danger">Stop</button>
+        </div>
+        <form class="inline" id="oGetForm" autocomplete="off">
+          <input id="oItem" type="text" placeholder="Get an item, e.g. iron_pickaxe" spellcheck="false">
+          <input id="oQty" type="number" min="1" value="1" aria-label="How many">
+          <button type="submit">Get</button>
+        </form>
+        <form class="inline" id="oFree" autocomplete="off">
+          <input id="oLine" type="text" placeholder="Chat, !command or /command" spellcheck="false">
+          <button type="submit">Send</button>
+        </form>
+      </section>
+
+      <section class="panel hunt">
+        <h2>Hunt <span class="count mono" id="huntCount"></span></h2>
+        <div id="players" class="players"></div>
+        <div class="hactions">
+          <button class="primary" id="oHunt" disabled>Hunt selected</button>
+          <button id="oHuntAll">Everyone</button>
+        </div>
+        <p class="hint" id="huntHint">Pick players. With several, the bots split up: everyone gets a squad, the best geared get the biggest.</p>
+        <div id="ops" class="ops"></div>
+      </section>
+
+      <section class="panel fill events">
+        <h2>Events
+          <span class="filters" id="evFilters">
+            <button data-f="all" class="on">All</button><button data-f="FIGHT">Fights</button>
+            <button data-f="fleet">Fleet</button><button data-f="CHAT">Chat</button><button data-f="warn">Problems</button>
+          </span>
+        </h2>
+        <div id="events" class="log mono"></div>
+      </section>
+    </aside>
+  </div>
+</main>
+
+<!-- ============================================================== map tab -->
+<main class="screen map" data-screen="map" hidden>
+  <div class="mapstage" id="mapStage">
+    <canvas id="mapCanvas" aria-label="Map of what the bots have explored"></canvas>
+    <div id="mapPins" class="pins"></div>
+    <div id="mapGhost" class="ghost" hidden></div>
+
+    <div class="mapbar tl">
+      <div class="seg" id="mapDims" role="tablist" aria-label="Dimension"></div>
+      <select id="mapServer" aria-label="Server" hidden></select>
+      <select id="mapFollow" aria-label="Follow a bot"><option value="">Follow nobody</option></select>
+    </div>
+    <div class="mapbar tr">
+      <form id="mapGo" class="go" autocomplete="off">
+        <input id="mapGoTo" type="text" placeholder="Go to X Z" spellcheck="false" aria-label="Go to coordinates">
+      </form>
+      <button id="mapMark" class="primary" title="Put a marker down (M), or right click the map">Mark</button>
+    </div>
+    <div id="mapHint" class="maphint" hidden>Click the map where the marker goes · Esc to cancel</div>
+    <div id="mapConn" class="maphint bad" hidden>The bot manager is not answering</div>
+    <div id="mapEmpty" class="mapempty" hidden>
+      <h2>Nothing mapped here yet</h2>
+      <p>Every chunk a bot loads is drawn here, and kept. Get a bot into this dimension and the map fills in around it.</p>
+    </div>
+
+    <div class="mapzoom">
+      <button id="mapZoomIn" title="Zoom in (+)" aria-label="Zoom in">+</button>
+      <button id="mapZoomOut" title="Zoom out (-)" aria-label="Zoom out">&minus;</button>
+      <button id="mapFit" title="Show everything (F)" aria-label="Show everything">Fit</button>
+    </div>
+    <div id="mapRead" class="mapread mono"></div>
+    <div id="mapPop" class="mappop" hidden></div>
+  </div>
+
+  <aside class="mapside">
+    <section class="panel">
+      <h2>Explored</h2>
+      <div id="mapStats" class="kpis"></div>
+    </section>
+    <section class="panel">
+      <h2>On the map</h2>
+      <div id="mapLayers" class="layers"></div>
+    </section>
+    <section class="panel fill">
+      <h2>Markers <span class="count mono" id="mapMarkCount"></span></h2>
+      <input id="mapSearch" type="text" placeholder="Search markers" spellcheck="false" aria-label="Search markers">
+      <div id="mapKinds" class="mkinds"></div>
+      <div id="mapMarkList" class="mlist"></div>
+      <p id="mapMarkEmpty" class="hint"></p>
+    </section>
+  </aside>
+</main>
+
+<!-- ============================================================== server tab -->
+<main class="screen fleet srv" data-screen="server" hidden>
+  <section class="fhead">
+    <div class="title">
+      <h1>Server</h1>
+      <div id="srvKpis" class="kpis"></div>
+    </div>
+    <div class="head-actions">
+      <button id="srvStart" class="primary">Start</button>
+      <button id="srvRestart">Restart</button>
+      <button id="srvStop" class="danger">Stop</button>
+    </div>
+  </section>
+
+  <div id="srvBanner" class="banner" hidden>
+    <div><b id="srvBannerTitle"></b><span id="srvBannerText"></span></div>
+    <button id="srvBannerBtn" class="primary" hidden>Turn it on</button>
+  </div>
+
+  <div class="fbody">
+    <section class="panel fill console">
+      <h2>Console
+        <span class="filters" id="srvFilters">
+          <button data-f="all" class="on">All</button><button data-f="chat">Chat</button>
+          <button data-f="join">Joins</button><button data-f="warn">Problems</button>
+        </span>
+        <label class="check noise" title="Hide the lines the server repeats all the time"><input type="checkbox" id="srvNoise" checked> Hide noise</label>
+      </h2>
+      <div id="srvLog" class="log mono"></div>
+      <form id="srvCmd" class="inline cmd" autocomplete="off">
+        <span class="slash mono">/</span>
+        <input id="srvLine" type="text" placeholder="A server command, e.g. time set day   (up arrow: the last ones)" spellcheck="false">
+        <button type="submit">Run</button>
+      </form>
+    </section>
+
+    <aside class="side">
+      <section class="panel">
+        <h2>World <span class="for mono" id="srvTime"></span></h2>
+        <div class="obtns">
+          <button data-cmd="time set day">Day</button>
+          <button data-cmd="time set night">Night</button>
+          <button data-cmd="weather clear">Clear sky</button>
+          <button data-cmd="weather rain">Rain</button>
+          <button data-cmd="save-all">Save world</button>
+          <button id="srvKeep" title="Keep inventory on death">Keep items: ?</button>
+        </div>
+        <div class="srow">
+          <span class="lbl">Difficulty</span>
+          <div class="seg small" id="srvDiff">
+            <button data-d="peaceful">Peaceful</button><button data-d="easy">Easy</button><button data-d="normal">Normal</button><button data-d="hard">Hard</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>Players <span class="count mono" id="srvCount"></span></h2>
+        <div id="srvPlayers" class="splayers"></div>
+        <div id="srvBots" class="sbots" hidden>
+          <div class="srow">
+            <span class="lbl" id="srvBotsLbl">Bots</span>
+            <span class="grow"></span>
+            <select id="srvBringTo" aria-label="Bring the bots to"></select>
+            <button id="srvBring" title="Teleport every bot to that player">Bring bots</button>
+          </div>
+          <div class="obtns">
+            <button data-bots="heal" title="Full health and food for every bot">Heal bots</button>
+            <button data-bots="clear" class="danger" title="Empty every bot's inventory">Clear bot items</button>
+            <button data-bots="kill" class="danger" title="Kill every bot (they respawn)">Kill bots</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>Settings <span class="for" id="srvPropsNote">used from the next start</span></h2>
+        <form id="srvProps" class="props" autocomplete="off"></form>
+        <div class="srow end"><button id="srvPropsSave" class="primary" disabled>Save settings</button></div>
+      </section>
+
+      <section class="panel">
+        <h2>World files</h2>
+        <p class="hint">New world stops the server, keeps this world as <b id="srvLevel">world</b>_old_<i>time</i> (nothing is deleted), and starts on a fresh one. The bots forget the old world and come back.</p>
+        <div class="srow"><span id="srvOld" class="hint grow"></span><button id="srvNewWorld" class="danger">New world</button></div>
+      </section>
+    </aside>
+  </div>
+</main>
+
+<dialog id="srvConfirm">
+  <form method="dialog">
+    <header class="dhead"><h2 id="srvConfirmTitle">Are you sure?</h2></header>
+    <p class="hint" id="srvConfirmText"></p>
+    <div class="dfoot"><button value="no">Cancel</button><button value="yes" class="primary" id="srvConfirmYes">Yes</button></div>
+  </form>
+</dialog>
+
+<!-- ============================================================== a bot's tabs -->
+<main class="layout screen" data-screen="bot" hidden>
+  <aside class="col">
+    <section class="panel">
+      <h2>Vitals</h2>
+      <div class="hud" id="hud">
+        <div class="hudrow"><div id="hearts" class="icons"></div><span id="hpText" class="num mono">–</span></div>
+        <div class="hudrow"><div id="food" class="icons"></div><span id="foodText" class="num mono">–</span></div>
+        <div class="hudrow"><div id="armor" class="icons"></div><span id="armorText" class="num mono">–</span></div>
+        <div class="hudrow" id="airRow" hidden><div id="air" class="icons"></div><span id="airText" class="num mono">–</span></div>
+      </div>
+      <div id="effects" class="effects"></div>
+    </section>
+
+    <section class="panel">
+      <h2>Position</h2>
+      <dl class="kv">
+        <dt>Coordinates</dt><dd id="pos" class="mono">–</dd>
+        <dt>Facing</dt><dd id="facing">–</dd>
+        <dt>Light</dt><dd id="light">–</dd>
+        <dt>Walking to</dt><dd id="nav" class="mono">–</dd>
+        <dt>Reflex</dt><dd id="reflex">–</dd>
+        <dt>Detour</dt><dd id="detour">–</dd>
+      </dl>
+    </section>
+
+    <section class="panel">
+      <h2>Inventory <span id="invCount" class="count mono"></span></h2>
+      <div class="slots nine equip">
+        <div id="armorSlots" class="sub4"></div>
+        <div></div>
+        <div id="offhand" class="sub1"></div>
+      </div>
+      <div id="mainSlots" class="slots nine"></div>
+      <div id="hotbar" class="slots nine hotbar"></div>
+    </section>
+
+    <section class="panel fill stats-panel">
+      <h2>Stats</h2>
+      <dl id="stats" class="kv stats"></dl>
+    </section>
+  </aside>
+
+  <section class="stage" id="stage">
+    <div class="view" data-view="plan">
+      <svg id="graph" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+            <circle cx="1" cy="1" r="1" class="gridDot"/>
+          </pattern>
+          <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" class="arrowhead"/>
+          </marker>
+        </defs>
+        <rect width="100%" height="100%" fill="url(#grid)"/>
+        <g id="viewport"><g id="edges"></g><g id="nodes"></g></g>
+      </svg>
+      <div class="legend">
+        <span><i class="st done"></i>Done</span><span><i class="st active"></i>Active</span>
+        <span><i class="st pending"></i>To do</span><span><i class="st failed"></i>Failed</span>
+      </div>
+      <div id="tip" class="tip" hidden></div>
+    </div>
+
+    <div class="view" data-view="world" hidden>
+      <div id="world"></div>
+      <div id="worldMsg" class="worldmsg">Loading blocks</div>
+    </div>
+
+    <div class="view nobot" data-view="nobot" hidden>
+      <div class="empty">
+        <h2>No bot picked</h2>
+        <p>Open one from the fleet, or pick it in the bar above.</p>
+        <a class="btn primary" href="/fleet">Go to the fleet</a>
+      </div>
+    </div>
+
+    <div class="float left">
+      <nav class="crumbs" id="crumbs" aria-label="Breadcrumb"></nav>
+      <div class="tools" data-for="plan">
+        <button id="fit" title="Fit the plan">Fit <kbd>F</kbd></button>
+        <button id="follow" class="on" title="Keep the active task in view">Follow <kbd>A</kbd></button>
+        <button id="expand">Expand all</button>
+        <button id="collapse">Fold plans</button>
+        <span class="zoom mono" id="zoom">100%</span>
+      </div>
+      <div class="tools" data-for="world" hidden>
+        <div class="seg">
+          <a href="/world/eyes" data-cam="eyes" class="on">Eyes</a>
+          <a href="/world/orbit" data-cam="orbit">Orbit</a>
+        </div>
+        <span id="worldInfo" class="zoom mono"></span>
+      </div>
+    </div>
+    <div class="float right">
+      <button id="full" title="Fullscreen">Fullscreen</button>
+    </div>
+  </section>
+
+  <aside class="col">
+    <section class="panel">
+      <h2>Nearby <span id="nearCount" class="count mono"></span></h2>
+      <div class="radarwrap"><canvas id="radar" width="440" height="440"></canvas></div>
+      <div id="nearby" class="nearby"></div>
+    </section>
+    <section class="panel fill">
+      <h2>Log
+        <span class="filters" id="logFilters">
+          <button data-f="all" class="on">All</button><button data-f="FIGHT">Fights</button>
+          <button data-f="ai">Plans</button><button data-f="CHAT">Chat</button><button data-f="warn">Problems</button>
+        </span>
+      </h2>
+      <div id="log" class="log mono"></div>
+    </section>
+  </aside>
+</main>
+
+<dialog id="newDialog">
+  <form id="createForm" method="dialog" autocomplete="off">
+    <header class="dhead">
+      <h2>New bots</h2>
+      <button type="button" class="ghost close" id="newClose" aria-label="Close">Close</button>
+    </header>
+
+    <div class="field">
+      <label for="cName">Name</label>
+      <input id="cName" type="text" value="hunter" maxlength="16" spellcheck="false">
+    </div>
+
+    <div class="field">
+      <label for="cCount">How many</label>
+      <div class="inline">
+        <input id="cCount" type="number" min="1" max="40" value="10">
+        <div class="chips" id="cChips">
+          <button type="button" data-n="1">1</button><button type="button" data-n="5">5</button><button type="button" data-n="10">10</button><button type="button" data-n="20">20</button>
+        </div>
+      </div>
+      <p class="hint" id="cHint"></p>
+    </div>
+
+    <div class="field">
+      <label for="cGoal">First goal</label>
+      <select id="cGoal">
+        <option value="">None, wait for orders</option>
+        <option value="nether">Go to the nether</option>
+        <option value="end">Go to the end</option>
+        <option value="food">Stock up on food</option>
+        <option value="hunt all">Hunt everyone</option>
+      </select>
+    </div>
+
+    <details>
+      <summary>Server and performance</summary>
+      <div class="two">
+        <div class="field"><label for="cHost">Host</label><input id="cHost" type="text" spellcheck="false"></div>
+        <div class="field"><label for="cPort">Port</label><input id="cPort" type="number" min="1" max="65535"></div>
+      </div>
+      <div class="field">
+        <label for="cView">View distance</label>
+        <input id="cView" type="number" min="2" max="16" value="6">
+        <p class="hint">Lower uses less memory and cpu per bot. 6 is plenty for a fight.</p>
+      </div>
+    </details>
+
+    <label class="check"><input id="cStart" type="checkbox" checked> Join the server right away</label>
+
+    <footer class="dfoot">
+      <button type="button" id="newCancel">Cancel</button>
+      <button type="submit" class="primary" id="cGo">Create</button>
+    </footer>
+  </form>
+</dialog>
+
+<div id="toasts" class="toasts" aria-live="polite"></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,179 @@
+/* the map tab: the map fills the screen (canvas, pins over it, floating bars), the side panel lists layers and markers. */
+.screen.map { height: calc(100vh - var(--top)); display: grid; grid-template-columns: minmax(0, 1fr) 320px; min-width: 0; }
+.mapstage { position: relative; overflow: hidden; background: #0a0a0a; touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none; }
+.mapstage.grabbing { cursor: grabbing; }
+.mapstage.placing { cursor: crosshair; }
+.mapstage canvas { position: absolute; inset: 0; display: block; }
+
+/* ---------------------------------------------------------------- floating bars */
+.mapbar { position: absolute; top: 14px; display: flex; gap: 8px; align-items: center; z-index: 3; }
+.mapbar.tl { left: 14px; flex-wrap: wrap; right: 300px; }
+.mapbar.tr { right: 14px; }
+.mapbar select, .mapbar input, .mapside input, .mappop input, .mappop textarea {
+  height: 32px; font: 400 13px/1 "IBM Plex Sans", sans-serif; color: var(--text); background: rgba(16, 16, 16, 0.9);
+  border: 1px solid var(--line-strong); border-radius: 9px; padding: 0 10px; min-width: 0; backdrop-filter: blur(8px);
+  transition: border-color .15s var(--ease);
+}
+.mapbar select:focus, .mapbar input:focus, .mapside input:focus, .mappop input:focus, .mappop textarea:focus { outline: none; border-color: var(--accent-line); }
+.mapbar button { height: 32px; padding: 0 14px; }
+.mapbar .seg button { height: 26px; padding: 0 12px; }
+.mapbar .seg i.none { width: 5px; height: 5px; border-radius: 50%; background: var(--text-3); opacity: .6; }
+.go input { width: 150px; }
+.maphint {
+  position: absolute; top: 60px; left: 50%; transform: translateX(-50%); z-index: 3; padding: 7px 14px; border-radius: 9px;
+  background: rgba(16, 16, 16, 0.92); border: 1px solid var(--accent-line); color: var(--text); font-size: 12px; animation: enter .25s var(--ease) both;
+}
+.maphint.bad { border-color: rgba(248, 113, 113, .55); color: #fecaca; }
+
+.mapzoom { position: absolute; right: 14px; bottom: 14px; display: flex; flex-direction: column; gap: 4px; z-index: 3; }
+.mapzoom button { width: 36px; height: 36px; padding: 0; font-size: 16px; }
+.mapzoom #mapFit { font-size: 11px; }
+.mapread {
+  position: absolute; left: 14px; bottom: 14px; z-index: 3; font-size: 11px; color: var(--text-2); padding: 5px 9px; border-radius: 8px;
+  background: rgba(10, 10, 10, 0.78); pointer-events: none; white-space: pre;
+}
+.mapread:empty { display: none; }
+.mapempty {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); max-width: 360px; text-align: center; z-index: 2; pointer-events: none;
+  padding: 22px 26px; border-radius: var(--radius); border: 1px solid var(--line); background: rgba(13, 13, 13, 0.9);
+}
+.mapempty h2 { margin: 0 0 6px; font-size: 15px; font-weight: 600; }
+.mapempty p { margin: 0; color: var(--text-2); font-size: 13px; }
+
+/* ---------------------------------------------------------------- pins */
+.pins { position: absolute; inset: 0; pointer-events: none; z-index: 1; }
+.pin {
+  position: absolute; left: 0; top: 0; pointer-events: auto; cursor: pointer; display: flex; flex-direction: column; align-items: center;
+  will-change: transform;
+}
+/* every pin's anchor is the middle of its first child (the dot, the icon); the label hangs under it */
+.pin > :first-child { transform: translate(-50%, -50%); }
+.pin .lbl {
+  position: absolute; top: 9px; left: 0; transform: translateX(-50%); white-space: nowrap; font-size: 11px; font-weight: 500; line-height: 1;
+  color: #fff; padding: 3px 6px; border-radius: 6px; background: rgba(8, 8, 8, 0.72); pointer-events: none; max-width: 180px; overflow: hidden; text-overflow: ellipsis;
+}
+.pin.quiet .lbl { display: none; }
+.pin:hover .lbl { display: block; z-index: 2; }
+.pin:hover { z-index: 5; }
+.pin .dot { display: block; width: 10px; height: 10px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.6); }
+
+.pin.bot { z-index: 4; }
+.pin.bot .dot { width: 12px; height: 12px; background: #f0f0f0; box-shadow: 0 0 0 2px #0b0b0b, 0 0 0 5px rgba(255, 255, 255, 0.18); }
+.pin.bot.dead .dot { background: #7f1d1d; }
+.pin.bot .lbl { top: 11px; background: rgba(240, 240, 240, 0.92); color: #0b0b0b; }
+.pin.player { z-index: 4; }
+.pin.player .dot { background: var(--failed); box-shadow: 0 0 0 2px #0b0b0b, 0 0 0 6px rgba(248, 113, 113, 0.22); }
+.pin.player .lbl { color: #fecaca; }
+.pin.player.old { opacity: .55; }
+.pin.player.old .dot { box-shadow: 0 0 0 2px #0b0b0b; }
+
+.pin img { display: block; width: 22px; height: 22px; image-rendering: pixelated; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .8)); }
+.pin.small img { width: 18px; height: 18px; }
+.pin.tiny img { width: 14px; height: 14px; }
+.pin.tiny .lbl, .pin.small .lbl { top: 8px; }
+.pin.guess img { opacity: .55; outline: 1px dashed rgba(255, 255, 255, .6); outline-offset: 2px; }
+.pin.home .glyph {
+  display: grid; place-items: center; width: 26px; height: 26px; border-radius: 8px; color: #0b0b0b; background: #4ade80;
+  box-shadow: 0 0 0 2px #0b0b0b, 0 4px 12px rgba(0, 0, 0, .5);
+}
+.pin.home .glyph svg { width: 16px; height: 16px; }
+.pin.home .lbl { top: 15px; }
+.pin.base .dot {
+  width: 30px; height: 30px; background: rgba(248, 113, 113, 0.14); border: 2px solid var(--failed); box-shadow: 0 0 0 2px rgba(0, 0, 0, .45);
+}
+.pin.base .lbl { top: 17px; color: #fecaca; }
+.pin.death .dot { width: 10px; height: 10px; border-radius: 0; background: none; box-shadow: none; position: relative; }
+.pin.death .dot::before, .pin.death .dot::after {
+  content: ""; position: absolute; left: 4px; top: -1px; width: 2.5px; height: 12px; background: #fca5a5; border-radius: 1px;
+  transform: rotate(45deg); box-shadow: 0 0 2px #000;
+}
+.pin.death .dot::after { transform: rotate(-45deg); }
+.pin.wp .dot { width: 7px; height: 7px; background: var(--info); }
+
+/* markers people put down: a round head in the kind's colour with a point under it, the tip on the spot */
+.pin.marker { z-index: 3; cursor: grab; }
+.pin.marker .head {
+  display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50% 50% 50% 0; color: #0b0b0b; background: var(--c);
+  transform: translate(-50%, calc(-100% - 2px)) rotate(-45deg); box-shadow: 0 0 0 2px rgba(8, 8, 8, .85), 0 6px 14px rgba(0, 0, 0, .5);
+  transition: transform .12s var(--ease);
+}
+.pin.marker .head svg { width: 15px; height: 15px; transform: rotate(45deg); }
+.pin.marker:hover .head { transform: translate(-50%, calc(-100% - 4px)) rotate(-45deg) scale(1.08); }
+.pin.marker .lbl { top: 4px; }
+.pin.marker.dragging { cursor: grabbing; z-index: 6; }
+.pin.marker.dragging .head { transform: translate(-50%, calc(-100% - 8px)) rotate(-45deg) scale(1.12); }
+.pin[hidden] { display: none; }
+
+#mapGhost {
+  position: absolute; left: 0; top: 0; width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: 50%; z-index: 2; pointer-events: none;
+  border: 2px solid #fff; box-shadow: 0 0 0 2px rgba(0, 0, 0, .6); animation: ghost 1.2s ease-in-out infinite;
+}
+@keyframes ghost { 50% { transform-origin: center; box-shadow: 0 0 0 6px rgba(255, 255, 255, .15); } }
+
+/* ---------------------------------------------------------------- the popover */
+.mappop {
+  position: absolute; left: 0; top: 0; z-index: 8; width: 300px; padding: 12px 14px 14px; border-radius: 12px; cursor: auto; user-select: text;
+  background: rgba(18, 18, 18, 0.97); border: 1px solid var(--line-strong); box-shadow: 0 18px 40px rgba(0, 0, 0, .6);
+}
+.ptitle { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.ptitle b { flex: 1; font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ptitle .x { width: 26px; height: 26px; padding: 0; font-size: 16px; }
+.pcoords { color: var(--text-2); font-size: 12px; margin-bottom: 8px; cursor: copy; width: fit-content; }
+.pcoords:hover { color: var(--text); }
+.pline { color: var(--text-2); font-size: 12px; line-height: 1.5; }
+.pacts { display: flex; gap: 6px; align-items: center; margin-top: 12px; flex-wrap: wrap; }
+.pacts button, .pacts a.btn { height: 30px; }
+.pacts .danger { color: var(--failed); }
+.editor { display: flex; flex-direction: column; gap: 8px; margin: 0; }
+.editor input[type=text], .editor textarea { width: 100%; }
+.editor textarea { height: auto; padding: 8px 10px; line-height: 1.4; resize: vertical; min-height: 54px; font-family: "IBM Plex Sans", sans-serif; }
+.kinds { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+.kind { height: auto !important; padding: 6px 2px !important; flex-direction: column; gap: 3px !important; font-size: 10px !important; color: var(--text-2); }
+.kind .glyph { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; color: #0b0b0b; background: var(--c); opacity: .55; transition: opacity .15s var(--ease); }
+.kind .glyph svg { width: 14px; height: 14px; }
+.kind.on { border-color: var(--c); color: var(--text); background: rgba(255, 255, 255, .05); }
+.kind.on .glyph, .kind:hover .glyph { opacity: 1; }
+.xyz { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.xyz label { display: flex; align-items: center; gap: 6px; color: var(--text-3); font-size: 11px; }
+.xyz input { width: 100%; padding: 0 8px; }
+
+/* ---------------------------------------------------------------- side panel */
+.mapside { display: flex; flex-direction: column; gap: 12px; padding: 12px; border-left: 1px solid var(--line); min-height: 0; overflow: hidden; }
+.layers { display: flex; flex-direction: column; gap: 2px; }
+.layer { display: flex; align-items: center; gap: 10px; height: 30px; padding: 0 6px; border-radius: 8px; cursor: pointer; color: var(--text-2); font-size: 13px; }
+.layer:hover { background: var(--hover); color: var(--text); }
+.layer span:not(.n) { flex: 1; }
+.layer .n { color: var(--text-3); font-size: 11px; }
+.layer input:not(:checked) ~ span { color: var(--text-3); }
+.sw { width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block; }
+.sw.bots { background: #f0f0f0; } .sw.players { background: var(--failed); } .sw.home { background: #4ade80; border-radius: 3px; }
+.sw.bases { border: 2px solid var(--failed); } .sw.places { background: #a78bfa; border-radius: 2px; } .sw.memory { background: #a3a3a3; border-radius: 2px; }
+.sw.deaths { background: #fca5a5; transform: rotate(45deg); border-radius: 1px; width: 8px; height: 8px; }
+.sw.markers { background: #fbbf24; border-radius: 50% 50% 50% 0; transform: rotate(-45deg); }
+
+.mapside .fill input { width: 100%; margin-bottom: 8px; }
+.mkinds { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
+.mkinds button { height: 24px; padding: 0 8px; font-size: 11px; gap: 5px; }
+.mkinds button .sw { width: 7px; height: 7px; }
+.mkinds button.on { border-color: var(--c, var(--accent-line)); }
+.mlist { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; margin: 0 -6px; padding: 0 6px; scrollbar-width: thin; scrollbar-color: #262626 transparent; }
+.mrow {
+  height: auto !important; min-height: 44px; padding: 6px 8px !important; justify-content: flex-start !important; gap: 10px !important; text-align: left;
+  background: transparent !important; border-color: transparent !important; border-radius: 9px !important; flex: none;
+}
+.mrow:hover { background: var(--hover) !important; }
+.mrow .head { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; color: #0b0b0b; background: var(--c); flex: none; }
+.mrow .head svg { width: 13px; height: 13px; }
+.mtext { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.mtext b { color: var(--text); font-weight: 500; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mtext small { color: var(--text-3); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
+.mxyz { color: var(--text-3); font-size: 11px; flex: none; }
+
+@media (max-width: 900px) {
+  .screen.map { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) 40vh; }
+  .mapside { border-left: none; border-top: 1px solid var(--line); overflow-y: auto; }
+  .mapbar.tl { right: 14px; top: 60px; }
+  .mapbar.tr { left: 14px; justify-content: flex-end; }
+  .go { flex: 1; } .go input { width: 100%; }
+  .mappop { width: min(300px, calc(100% - 24px)); }
+}

@@ -1,0 +1,71 @@
+/* the server tab: the console on the left, world switches, players, settings and world files on the right.
+   (it shares the fleet tab's head, panels and inputs: .screen.fleet) */
+.sdot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-left: 2px; vertical-align: 1px; background: var(--text-3); transition: background-color .3s var(--ease); }
+.sdot.on { background: var(--done); }
+.sdot.off { background: var(--failed); }
+.sdot.busy { background: var(--warn); animation: pulse 1.2s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .35; } }
+
+.kpi.off i { background: var(--failed); }
+.kpi.busy i { background: var(--warn); animation: pulse 1.2s ease-in-out infinite; }
+
+.banner {
+  display: flex; align-items: center; gap: 16px; padding: 12px 16px; border-radius: 12px;
+  border: 1px solid rgba(251, 146, 60, .28); background: rgba(251, 146, 60, .06); color: var(--text-2); font-size: 13px;
+  animation: enter .3s var(--ease) both;
+}
+.banner > div { flex: 1; min-width: 0; }
+.banner b { color: var(--text); font-weight: 600; }
+.banner button { flex: none; }
+
+.srv .fbody { grid-template-columns: minmax(0, 1fr) 420px; }
+.srv .side { overflow-y: auto; scrollbar-width: thin; scrollbar-color: #262626 transparent; padding-right: 2px; }
+
+/* console */
+.console { padding-bottom: 12px; }
+.console h2 .noise { margin-left: auto; font-size: 12px; font-weight: 400; letter-spacing: 0; }
+.console .log { margin: 0 -4px 10px; padding: 0 4px; }
+.console .log .tm { color: #4a4a4a; }
+.console .log div.chat { color: #bfdbfe; }
+.console .log div.join { color: #bbf7d0; }
+.console .log div.warn, .console .log div.WARN { color: var(--warn); }
+.console .log div.ERROR, .console .log div.FATAL { color: var(--failed); }
+.console .log div.you { color: var(--text); }
+.console .log div.reply { color: #d4d4d4; padding-left: 14px; }
+.cmd { padding-top: 10px; border-top: 1px solid var(--line); }
+.cmd .slash { color: var(--text-3); font-size: 14px; width: 10px; text-align: center; }
+.cmd.off { opacity: .5; }
+
+/* world */
+.srow { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.srow.end { justify-content: flex-end; }
+.srow .lbl { color: var(--text-2); font-size: 12px; white-space: nowrap; }
+.srow select { width: auto; max-width: 150px; height: 28px; }
+.srow > button { height: 28px; padding: 0 10px; }
+#srvDiff { margin-left: auto; }
+
+/* players */
+.splayers { display: flex; flex-direction: column; gap: 2px; max-height: 260px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #262626 transparent; }
+.splayers:empty::before { content: attr(data-empty); color: var(--text-3); font-size: 12px; }
+.sp { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 4px 4px 4px 2px; border-radius: 9px; }
+.sp:hover { background: rgba(255, 255, 255, .02); }
+.sp .ini { width: 24px; height: 24px; border-radius: 7px; display: grid; place-items: center; flex: none; font: 600 11px/1 "IBM Plex Sans", sans-serif; color: #eee; }
+.sp .spn { flex: 1; min-width: 0; }
+.sp .spn b { display: block; font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sp .spn small { display: block; color: var(--text-3); font-size: 11px; line-height: 14px; }
+.sp .seg.small button { height: 22px; padding: 0 7px; }
+.sp > button { height: 26px; padding: 0 8px; font-size: 12px; }
+.sbots { display: flex; flex-direction: column; gap: 8px; padding-top: 10px; border-top: 1px solid var(--line); }
+
+/* settings */
+.props { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; }
+.pf { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.pf.wide { grid-column: 1 / -1; }
+.pf span { color: var(--text-3); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.srv .pf input, .srv .pf select { height: 30px; }
+
+@media (max-width: 1100px) {
+  .srv .fbody { grid-template-columns: 1fr; }
+  .srv .console { min-height: 460px; }
+  .srv .side { overflow: visible; }
+}

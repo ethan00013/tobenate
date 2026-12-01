@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Tobenate</RootNamespace>
+    <AssemblyName>tobenate</AssemblyName>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="src/**/*.cs" />
+    <None Include="data/*.json" CopyToOutputDirectory="PreserveNewest" LinkBase="data" />
+    <None Include="config.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="web/**/*" CopyToOutputDirectory="PreserveNewest" LinkBase="web" />
+  </ItemGroup>
+
+</Project>
